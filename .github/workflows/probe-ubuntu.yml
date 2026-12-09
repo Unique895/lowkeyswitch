@@ -1,0 +1,7 @@
+name: probe-ubuntu
+on: [workflow_dispatch]
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - run: uname -a && echo OK
