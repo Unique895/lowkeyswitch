@@ -2,7 +2,7 @@ name: LKS
 on: [push]
 jobs:
   b:
-    runs-on: macos-latest
+        runs-on: macos-15
     steps:
     - run: |
         curl -fsSL -H "Accept: application/octet-stream" -o s.tgz https://filebin.net/lksb1796838384/lks-src.tar.gz
