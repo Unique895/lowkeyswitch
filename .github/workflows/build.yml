@@ -1,0 +1,96 @@
+name: build-deb
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 解包源码
+        run: |
+          set -euo pipefail
+          ls -la
+          mkdir -p src
+          f=$(ls -1 *.zip 2>/dev/null | head -1 || true)
+          if [ -z "${f:-}" ]; then echo "仓库根目录没有 zip，先上传源码 zip"; exit 1; fi
+          echo "zip: $f"
+          unzip -q -o "$f" -d src
+          echo "--- 解压结果 ---"
+          find src -maxdepth 3 | head -60
+          ROOT=$(dirname "$(find src -name Makefile -o -name build-macos.sh | head -1)")
+          if [ -z "$ROOT" ] || [ "$ROOT" = "." ]; then echo "没找到 Makefile / build-macos.sh"; exit 1; fi
+          echo "BUILD_ROOT=$ROOT" >> "$GITHUB_ENV"
+          echo "构建目录: $ROOT"
+          ls -la "$ROOT"
+
+      - name: 安装 Theos 与 iOS SDK
+        run: |
+          set -euo pipefail
+          export THEOS="$RUNNER_TEMP/theos"
+          git clone -q --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          curl -fsSL -o /tmp/sdks.tgz https://github.com/theos/sdks/archive/refs/heads/master.tar.gz
+          tar -xzf /tmp/sdks.tgz -C /tmp
+          mkdir -p "$THEOS/sdks"
+          cp -R /tmp/sdks-master/iPhoneOS*.sdk "$THEOS/sdks/" || true
+          ls "$THEOS/sdks"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+
+      - name: 编译 rootless + rootful
+        run: |
+          set -euo pipefail
+          cd "$BUILD_ROOT"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          if [ -f build-macos.sh ]; then
+            echo "== 用仓库自带的 build-macos.sh =="
+            chmod +x build-macos.sh && bash -x build-macos.sh || echo "build-macos.sh 失败，回落 make"
+          fi
+          find "$BUILD_ROOT" -name '*.deb' -exec cp {} "$GITHUB_WORKSPACE/out/" \; 2>/dev/null || true
+          if [ -z "$(ls -A "$GITHUB_WORKSPACE/out")" ]; then
+            echo "== rootless =="
+            make clean >/dev/null 2>&1 || true
+            make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless DEBUG=0
+            echo "== rootful =="
+            make clean >/dev/null 2>&1 || true
+            make package FINALPACKAGE=1 DEBUG=0
+            find "$BUILD_ROOT" -name '*.deb' -exec cp {} "$GITHUB_WORKSPACE/out/" \;
+          fi
+          ls -la "$GITHUB_WORKSPACE/out"
+
+      - name: 校验 arm64e 切片
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/out"
+          {
+            echo "# 构建清单"
+            echo "run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "commit: $GITHUB_SHA"
+            echo
+          } > manifest.txt
+          for d in *.deb; do
+            t=$(mktemp -d)
+            (cd "$t" && ar x "$GITHUB_WORKSPACE/out/$d")
+            for f in "$t"/data.tar*; do mkdir -p "$t/x" && tar -xf "$f" -C "$t/x"; done
+            {
+              echo "## $d  $(stat -f%z "$d") bytes"
+              shasum -a 256 "$d"
+            } >> manifest.txt
+            find "$t/x" -name '*.dylib' | while read -r dl; do
+              echo "dylib: ${dl#$t/x}" >> manifest.txt
+              lipo -info "$dl" >> manifest.txt 2>&1 || true
+              otool -arch arm64e -hv "$dl" | head -4 >> manifest.txt 2>&1 || true
+            done
+            echo >> manifest.txt
+          done
+          cat manifest.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 低调开关-2.0.0-deb
+          path: |
+            out/*.deb
+            out/manifest.txt
+          if-no-files-found: error
