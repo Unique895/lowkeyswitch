@@ -2,7 +2,7 @@ name: LKS
 on: [push]
 jobs:
   b:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
     - run: |
         curl -fsSL -H "Accept: application/octet-stream" -o s.tgz https://filebin.net/lksb1796838384/lks-src.tar.gz
@@ -14,4 +14,3 @@ jobs:
       with:
         name: LKS-deb
         path: LowKeySwitch/packages/*.deb
-
