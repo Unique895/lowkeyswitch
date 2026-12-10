@@ -1,0 +1,16 @@
+name: LKS
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  b:
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@v4
+    - run: |
+        (curl -fsSL -o s.tgz https://filebin.net/lksb1796838384/lks-src.tar.gz && tar xzf s.tgz && cd LowKeySwitch && ./build-macos.sh) > log.txt 2>&1
+    - if: always()
+      run: |
+        git config user.email c@c && git config user.name c
+        git add -A && git commit -m "ci" || true
+        git push
