@@ -1,0 +1,14 @@
+name: Build6
+on: push
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -fsSL https://filebin.net/lksv4glass20261211/s.tgz -o /tmp/s.tgz
+      - run: tar -xzf /tmp/s.tgz
+      - run: cd LowKeySwitch && chmod +x build-macos.sh && ./build-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-v6
+          path: LowKeySwitch/packages/*.deb
