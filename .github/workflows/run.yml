@@ -1,12 +1,76 @@
 name: LKS
+
 on: [push, workflow_dispatch]
+
 permissions:
   contents: write
+
 jobs:
-  b:
+  build:
     runs-on: macos-15
     steps:
-    - uses: actions/checkout@v4
-    - run: |
-        (curl -fsSL -o s.tgz https://filebin.net/lksb1796838384/lks-src.tar.gz && tar xzf s.tgz && cd LowKeySwitch && chmod +x build-macos.sh && ./build-macos.sh) > log.txt 2>&1
-#242
+      - uses: actions/checkout@v4
+
+      - name: Apply alarm animation fix
+        run: |
+          python3 - <<'PYCODE'
+          from pathlib import Path
+
+          p = Path("LowKeySwitch/Tweak.xm")
+          s = p.read_text()
+          changes = [
+              (
+                  'static char kLKSActionKey;       // 已挂 valueChanged target 的标记',
+                  'static char kLKSActionKey;       // 已挂 valueChanged target 的标记\nstatic char kLKSAnimateNextKey;  // 下一次重绘是否来自用户点击',
+              ),
+              (
+                  '    CGRect bounds = sw.bounds;\n    CALayer *overlay = objc_getAssociatedObject(sw, &kLKSOverlayKey);',
+                  '    CGRect bounds = sw.bounds;\n    CALayer *overlay = objc_getAssociatedObject(sw, &kLKSOverlayKey);\n\n    BOOL userInitiated = [objc_getAssociatedObject(sw, &kLKSAnimateNextKey) boolValue];\n    objc_setAssociatedObject(sw, &kLKSAnimateNextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);',
+              ),
+              (
+                  '    BOOL motionOK = (sw.window != nil) && !sw.hidden && sw.enabled &&\n                    !UIAccessibilityIsReduceMotionEnabled();\n    BOOL animate = attached && prev && motionOK &&',
+                  '    BOOL motionOK = userInitiated && attached && prev && (sw.window != nil) &&\n                    !sw.hidden && sw.enabled && !UIAccessibilityIsReduceMotionEnabled();\n    BOOL animate = motionOK &&',
+              ),
+              (
+                  'static void LKSActionValueChanged(UISwitch *sw, __unused SEL selector, __unused id sender) {\n    LKSScheduleSwitch(sw);\n}',
+                  'static void LKSActionValueChanged(UISwitch *sw, __unused SEL selector, __unused id sender) {\n    if (!NSThread.isMainThread || !sw.window) return;\n    objc_setAssociatedObject(sw, &kLKSAnimateNextKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n    LKSScheduleSwitch(sw);\n}',
+              ),
+          ]
+          for old, new in changes:
+              if old not in s:
+                  raise SystemExit("Tweak.xm patch target not found")
+              s = s.replace(old, new, 1)
+          p.write_text(s)
+
+          for name in ["LowKeySwitch/control", "LowKeySwitch/Prefs/LKSRootListController.m"]:
+              p = Path(name)
+              p.write_text(p.read_text().replace("2.1.0", "2.1.1"))
+          PYCODE
+
+      - name: Build packages
+        working-directory: LowKeySwitch
+        run: |
+          chmod +x build-macos.sh
+          env -u GITHUB_ACTIONS ./build-macos.sh 2>&1 | tee ../log.txt
+
+      - name: Commit fix
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add LowKeySwitch/Tweak.xm LowKeySwitch/control LowKeySwitch/Prefs/LKSRootListController.m
+          git commit -m "fix: prevent alarm switches from animating on appear" || true
+          git push origin HEAD:main
+
+      - name: Upload log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LowKeySwitch-build-log
+          path: log.txt
+
+      - name: Upload deb
+        uses: actions/upload-artifact@v4
+        with:
+          name: LowKeySwitch-debs
+          path: LowKeySwitch/packages/*.deb
+          if-no-files-found: error
