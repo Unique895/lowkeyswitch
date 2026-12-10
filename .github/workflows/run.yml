@@ -11,10 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Fix package architecture
-        working-directory: LowKeySwitch
+      - name: Apply LowKeySwitch 2.2.0 fix
         run: |
-          grep -q '^Architecture:' control || echo 'Architecture: iphoneos-arm64' >> control
+          curl -fsSL https://raw.githubusercontent.com/Unique895/lowkeyswitch/main/lowkeyswitch-2.2.0-source.patch -o /tmp/lks-2.2.0.patch
+          git apply --check /tmp/lks-2.2.0.patch
+          git apply /tmp/lks-2.2.0.patch
 
       - name: Build packages
         working-directory: LowKeySwitch
@@ -22,6 +23,18 @@ jobs:
           set -o pipefail
           chmod +x build-macos.sh
           env -u GITHUB_ACTIONS ./build-macos.sh 2>&1 | tee ../log.txt
+
+      - name: Commit fixed source
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A LowKeySwitch
+          if git diff --cached --quiet; then
+            echo "Source already updated"
+          else
+            git commit -m "fix: apply LowKeySwitch 2.2.0 switch and UI update"
+            git push origin HEAD:main
+          fi
 
       - name: Collect deb packages
         run: |
