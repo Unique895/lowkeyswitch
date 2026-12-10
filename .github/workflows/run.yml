@@ -11,14 +11,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install LowKeySwitch 2.4.1 source
+      - name: Install LowKeySwitch 2.4.2 source
         run: |
           set -euo pipefail
           curl -fsSL -X POST \
-            'https://temp.sh/ZSNSA/lowkeyswitch-2.4.1-source.tgz' \
-            -o /tmp/lowkeyswitch-2.4.1-source.tgz
-          echo '15fca1a1b8b667033f9b66669047c66b064b29b7c99bd5ecdeb24e8aa99d8f68  /tmp/lowkeyswitch-2.4.1-source.tgz' | shasum -a 256 -c -
-          tar -xzf /tmp/lowkeyswitch-2.4.1-source.tgz
+            'https://temp.sh/nzsLo/lowkeyswitch-2.4.2-source.tgz' \
+            -o /tmp/lowkeyswitch-2.4.2-source.tgz
+          echo '89560e4d9f3fcb363edcec65a2af0dfc9b3463d4b9ec0ddd29b3e6fcf9130196  /tmp/lowkeyswitch-2.4.2-source.tgz' | shasum -a 256 -c -
+          tar -xzf /tmp/lowkeyswitch-2.4.2-source.tgz
 
       - name: Build packages
         working-directory: LowKeySwitch
