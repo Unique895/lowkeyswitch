@@ -62,3 +62,5 @@ prefs arm64e cpusubtype = 02000080
 dpkg-deb: warning: parsing file '/var/folders/9d/l02zfgrs7c16twd3wbpdmhkc0000gn/T/tmp.xBe2fYYpTz/rootless/DEBIAN/control' near line 10 package 'com.lowkeyswitch.tweak':
  missing 'Architecture' field
 dpkg-deb: error: package architecture is missing or empty
+To https://github.com/Unique895/lowkeyswitch
+ + c7368a3...fdddbd1 HEAD -> main (forced update)
