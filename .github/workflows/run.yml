@@ -11,11 +11,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Apply LowKeySwitch 2.2.0 fix
+      - name: Apply LowKeySwitch 2.2.1 fix
         run: |
-          curl -fsSL https://raw.githubusercontent.com/Unique895/lowkeyswitch/main/lowkeyswitch-2.2.0-source.patch -o /tmp/lks-2.2.0.patch
-          git apply --check /tmp/lks-2.2.0.patch
-          git apply /tmp/lks-2.2.0.patch
+          curl -fsSL https://raw.githubusercontent.com/Unique895/lowkeyswitch/main/lowkeyswitch-2.2.1-source.patch -o /tmp/lks-2.2.1.patch
+          git apply --check /tmp/lks-2.2.1.patch
+          git apply /tmp/lks-2.2.1.patch
 
       - name: Build packages
         working-directory: LowKeySwitch
@@ -32,7 +32,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "Source already updated"
           else
-            git commit -m "fix: apply LowKeySwitch 2.2.0 switch and UI update"
+            git commit -m "fix: apply LowKeySwitch 2.2.1 native settings UI"
             git push origin HEAD:main
           fi
 
