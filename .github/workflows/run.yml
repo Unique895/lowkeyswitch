@@ -1,4 +1,4 @@
-name: Build2
+name: Build3
 on: push
 jobs:
   build:
@@ -10,5 +10,5 @@ jobs:
       - run: cd LowKeySwitch && chmod +x build-macos.sh && ./build-macos.sh
       - uses: actions/upload-artifact@v4
         with:
-          name: LKS-debs-v2
+          name: LKS-debs-v3
           path: LowKeySwitch/packages/*.deb
