@@ -11,9 +11,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Fix package architecture
+        working-directory: LowKeySwitch
+        run: |
+          grep -q '^Architecture:' control || echo 'Architecture: iphoneos-arm64' >> control
+
       - name: Build packages
         working-directory: LowKeySwitch
         run: |
+          set -o pipefail
           chmod +x build-macos.sh
           env -u GITHUB_ACTIONS ./build-macos.sh 2>&1 | tee ../log.txt
 
