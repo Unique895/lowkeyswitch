@@ -1,50 +1,28 @@
 name: LKS
-
 on: [push, workflow_dispatch]
-
 permissions:
-  contents: read
-
+  contents: write
 jobs:
   build:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-
-      - name: Install LowKeySwitch 2.4.2 source
+      - name: 下载四主题源码
         run: |
-          set -euo pipefail
-          curl -fsSL -X POST \
-            'https://temp.sh/nzsLo/lowkeyswitch-2.4.2-source.tgz' \
-            -o /tmp/lowkeyswitch-2.4.2-source.tgz
-          echo '89560e4d9f3fcb363edcec65a2af0dfc9b3463d4b9ec0ddd29b3e6fcf9130196  /tmp/lowkeyswitch-2.4.2-source.tgz' | shasum -a 256 -c -
-          tar -xzf /tmp/lowkeyswitch-2.4.2-source.tgz
-
-      - name: Build packages
+          curl -fsSL -X POST 'https://temp.sh/nzsLo/lowkeyswitch-2.4.2-source.tgz' -o /tmp/src.tgz
+          echo '89560e4d9f3fcb363edcec65a2af0dfc9b3463d4b9ec0ddd29b3e6fcf9130196  /tmp/src.tgz' | shasum -a 256 -c -
+          tar -xzf /tmp/src.tgz
+      - name: 编译 deb
         working-directory: LowKeySwitch
         run: |
-          set -o pipefail
           chmod +x build-macos.sh
-          env -u GITHUB_ACTIONS ./build-macos.sh 2>&1 | tee ../log.txt
-
-      - name: Collect deb packages
+          env -u GITHUB_ACTIONS ./build-macos.sh
+      - name: 推送 deb 到 ci 分支
         run: |
-          mkdir -p artifacts
-          find . -type f -name '*.deb' -exec cp {} artifacts/ \;
-          ls -lh artifacts
-          test -n "$(find artifacts -type f -name '*.deb' -print -quit)"
-
-      - name: Upload log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: LowKeySwitch-build-log
-          path: log.txt
-          if-no-files-found: warn
-
-      - name: Upload deb
-        uses: actions/upload-artifact@v4
-        with:
-          name: LowKeySwitch-debs
-          path: artifacts/*.deb
-          if-no-files-found: error
+          git config user.email ci@local
+          git config user.name ci
+          mkdir -p packages
+          cp LowKeySwitch/packages/*.deb packages/
+          git add -f packages/*.deb
+          git commit -m "publish four-theme deb" || true
+          git push -f origin HEAD:ci
