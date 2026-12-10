@@ -25,7 +25,7 @@
 #include <stdlib.h>
 #include <math.h>
 
-#define LKS_VERSION @"2.1.0"
+#define LKS_VERSION @"2.1.1"
 
 extern char **environ;
 

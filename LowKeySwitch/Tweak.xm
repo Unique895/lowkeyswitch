@@ -153,6 +153,7 @@ static char kLKSOverlayKey;      // CALayer overlay
 static char kLKSPendingKey;      // 重绘去重标记
 static char kLKSAppearanceKey;   // 上次外观指纹
 static char kLKSActionKey;       // 已挂 valueChanged target 的标记
+static char kLKSAnimateNextKey;  // 下一次重绘是否来自用户点击
 
 #pragma mark - 1.9.7 进程内阶段上报（写进 notify 状态，诊断页可读）
 //
@@ -346,6 +347,9 @@ static void LKSDrawSwitch(UISwitch *sw) {
     CGRect bounds = sw.bounds;
     CALayer *overlay = objc_getAssociatedObject(sw, &kLKSOverlayKey);
 
+    BOOL userInitiated = [objc_getAssociatedObject(sw, &kLKSAnimateNextKey) boolValue];
+    objc_setAssociatedObject(sw, &kLKSAnimateNextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
     BOOL active = gLKSEnabled;
     BOOL geometryOK = !CGRectIsEmpty(bounds) &&
                       bounds.size.height >= 8.0 &&
@@ -416,9 +420,9 @@ static void LKSDrawSwitch(UISwitch *sw) {
     // 1.9.9：动画条件对齐参考 PermitsMotion —— 必须前台可见、未 reduce-motion。
     // 旧版只要 attached 且有 prev 就跑 CA 动画；在后台/离屏/切换瞬间跑动画
     // 会让 CA 在已脱离层树的层上提交事务，偶发崩溃与掉帧。
-    BOOL motionOK = (sw.window != nil) && !sw.hidden && sw.enabled &&
-                    !UIAccessibilityIsReduceMotionEnabled();
-    BOOL animate = attached && prev && motionOK &&
+    BOOL motionOK = userInitiated && attached && prev && (sw.window != nil) &&
+                    !sw.hidden && sw.enabled && !UIAccessibilityIsReduceMotionEnabled();
+    BOOL animate = motionOK &&
                    (((prev.unsignedIntegerValue ^ appearance) & 1u) != 0);
 
     CGFloat w = bounds.size.width;
@@ -577,6 +581,8 @@ static void LKSScheduleSwitch(UISwitch *sw) {
 #pragma mark - valueChanged target（照搬参考：用户在开关上点一下也会触发重绘）
 
 static void LKSActionValueChanged(UISwitch *sw, __unused SEL selector, __unused id sender) {
+    if (!NSThread.isMainThread || !sw.window) return;
+    objc_setAssociatedObject(sw, &kLKSAnimateNextKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     LKSScheduleSwitch(sw);
 }
 
