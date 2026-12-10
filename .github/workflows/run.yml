@@ -1,4 +1,3 @@
-          root = Path("LowKeySwitch")
           p = Path("LowKeySwitch/Prefs/LKSCells.h")
           p.write_bytes(lzma.decompress(base64.b64decode("""
           /Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4AbHAyhdABfgJgCEQyObySNtnVd19Bpwakwd+JTzf98b61rb3ydtQ8gEiMhIPlyLiL8f
