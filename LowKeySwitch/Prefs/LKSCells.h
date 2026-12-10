@@ -45,3 +45,15 @@ typedef void (^LKSToggleHandler)(BOOL on);
 - (void)configureTitle:(NSString *)title value:(NSString *)value;
 
 @end
+
+/// 主题行：左标题 + 副标题，右侧是圆形主题图标（38 x 38），
+/// 最右一个选中勾。点一下即切换，不再进二级页面 —— 极简白的第一步
+/// 就是把层级砍掉。
+@interface LKSThemeCell : UITableViewCell
+
+- (void)configureTitle:(NSString *)title
+              subtitle:(NSString *)subtitle
+               preview:(UIImage *)preview
+              selected:(BOOL)selected;
+
+@end

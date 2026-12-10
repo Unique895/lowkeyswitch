@@ -153,6 +153,8 @@ static char kLKSOverlayKey;      // CALayer overlay
 static char kLKSPendingKey;      // 重绘去重标记
 static char kLKSAppearanceKey;   // 上次外观指纹
 static char kLKSActionKey;       // 已挂 valueChanged target 的标记
+static char kLKSTouchKey;        // 最近一次「用户真的拨了」的时间戳（2.4.1）
+static char kLKSTouchOnKey;      // 那次拨动的目标状态（0/1）
 
 #pragma mark - 1.9.7 进程内阶段上报（写进 notify 状态，诊断页可读）
 //
@@ -336,8 +338,23 @@ static CALayer *LKSCreateOverlay(void) {
     return overlay;
 }
 
+static NSTimeInterval LKSSinceTouch(UISwitch *sw);
+
 static void LKSDrawSwitch(UISwitch *sw) {
     if (!NSThread.isMainThread) return;
+
+    // 设置页自己的总开关（LKS 自绘 cell 里那颗）保持系统原生外观：
+    // 它就是用来控制插件的，若也被主题化，关闭的瞬间会立刻退回原生，
+    // 看着像闪了一下；而且「用写轮眼开关控制写轮眼」也没有必要。
+    if (sw.tag == 0x4C4B53) {
+        CALayer *stale = objc_getAssociatedObject(sw, &kLKSOverlayKey);
+        if (stale) {
+            [stale removeFromSuperlayer];
+            objc_setAssociatedObject(sw, &kLKSOverlayKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            objc_setAssociatedObject(sw, &kLKSAppearanceKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        return;
+    }
 
     // 懒加载：到这一步才说明本进程真的出现了一个开关。只读一次、缓存。
     // （1.8.0 初稿漏了这一步，导致首启永远读不到偏好、gLKSEnabled 恒为 NO。）
@@ -418,7 +435,12 @@ static void LKSDrawSwitch(UISwitch *sw) {
     // 会让 CA 在已脱离层树的层上提交事务，偶发崩溃与掉帧。
     BOOL motionOK = (sw.window != nil) && !sw.hidden && sw.enabled &&
                     !UIAccessibilityIsReduceMotionEnabled();
-    BOOL animate = attached && prev && motionOK &&
+    // 2.4.1：动画只认「用户手指拨动」这条路 —— 时间戳与目标状态都由
+    // valueChanged 写。程序化 setOn:（cell 复用、列表刷新）一个都不会动。
+    NSNumber *touchOn = objc_getAssociatedObject(sw, &kLKSTouchOnKey);
+    BOOL recentlyTouched = (LKSSinceTouch(sw) < 0.6) &&
+                           touchOn != nil && touchOn.boolValue == on;
+    BOOL animate = attached && prev && motionOK && recentlyTouched &&
                    (((prev.unsignedIntegerValue ^ appearance) & 1u) != 0);
 
     CGFloat w = bounds.size.width;
@@ -498,6 +520,10 @@ static void LKSDrawSwitch(UISwitch *sw) {
     knob.opacity = enabled ? 1.0f : 0.72f;
     if (!animate) {
         knob.position = CGPointMake(endX, h / 2.0);
+        // 2.4.0：不是动画帧就把滑块 / 日间层的过渡动画摘干净，
+        // 免得复用到别的行时把上一次的动画再放一遍。
+        [knob removeAnimationForKey:@"lksSlide"];
+        [day removeAnimationForKey:@"lksFade"];
     }
     overlay.opacity = enabled ? 1.0f : 0.85f;
     // iOS 16 的 UISwitch 会在自己的 layer 里放内部视图层，个别界面
@@ -512,6 +538,10 @@ static void LKSDrawSwitch(UISwitch *sw) {
                  getprogname(), w, h, (long)theme, (int)on, scale);
 
     if (animate) {
+        // 2.4.1：标记只消费一次 —— 同一帧里若因布局再排一次绘制，
+        // 不会再把这个开关重播一遍。
+        objc_setAssociatedObject(sw, &kLKSTouchOnKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // 滑块滑动 + 开启态淡入，延续参考的手感；动画结束自动移除。
         CABasicAnimation *slide = [CABasicAnimation animationWithKeyPath:@"position.x"];
         slide.fromValue = @(startX);
@@ -522,18 +552,10 @@ static void LKSDrawSwitch(UISwitch *sw) {
         knob.position = CGPointMake(endX, h / 2.0);
         [knob addAnimation:slide forKey:@"lksSlide"];
 
-        // 写轮眼：切换瞬间让滑块整体转一个角度。圆盘本身是径向对称的，
-        // 所以看上去就是三勾玉在转 —— 一次性动画，removedOnCompletion，
-        // 不会留下常驻的 CA 动画（常驻动画正是旧版掉帧的来源之一）。
-        if (theme == LKSThemeSharingan) {
-            CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-            spin.fromValue = @0.0;
-            spin.toValue   = @(on ? -1.05 : 1.05);
-            spin.duration  = 0.34;
-            spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-            spin.removedOnCompletion = YES;
-            [knob addAnimation:spin forKey:@"lksSpin"];
-        }
+        // 2.4.0：三套主题都有拨动动效 ——
+        //   写轮眼：整盘转满一圈；日月星辰：自转半圈 + 缩放脉冲；
+        //   清晰条纹：转四分之一圈 + 缩放脉冲。全部交给 CA 渲染服务器。
+        [LKSThemeRenderer playKickEffectOnLayer:knob theme:theme turningOn:on];
 
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue = @(on ? 0.0 : 1.0);
@@ -542,6 +564,14 @@ static void LKSDrawSwitch(UISwitch *sw) {
         fade.removedOnCompletion = YES;
         [day addAnimation:fade forKey:@"lksFade"];
     }
+
+    // 2.2.0：写轮眼滑块常驻慢转（8 秒一圈）。
+    // 只在真正上屏、且未被「减弱动态效果」抑制时挂；离屏、关闭开关、
+    // 或换成别的主题时立刻摘掉，后台进程里不会有任何动画在跑。
+    // 动画由 CA 渲染服务器执行，不产生每帧回调，也不占用 CPU。
+    // 2.4.0：不再常驻慢转 —— 只在拨动的那一刻转（开：正向一圈；关：反向一圈），
+    // 其余时间盘面完全静止。旧版一直转，列表里十几个开关同时在动，既分心也费电。
+    [LKSThemeRenderer stopIdleSpinOnLayer:knob];
 
     objc_setAssociatedObject(sw, &kLKSAppearanceKey, @(appearance),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -562,6 +592,37 @@ static void LKSDrawPending(void *context) {
     }
 }
 
+// 2.4.2：程序化改值时，同步把已经挂好的 overlay 切到新状态。
+// 之前只 dispatch 到下一轮 runloop 重绘，中间会有一帧仍显示旧纹理 ——
+// 闹钟列表刷新时看起来就是「拨上面那个，下面这个也跟着闪一下 / 滑一下」。
+// 这里只改 opacity / position / knob 纹理三样，全部在 disableActions 里，
+// 瞬时完成、不产生动画，也不需要重新布局。
+static void LKSApplyVisualStateInline(UISwitch *sw, BOOL on) {
+    if (!NSThread.isMainThread) return;
+    CALayer *overlay = objc_getAssociatedObject(sw, &kLKSOverlayKey);
+    if (!overlay || overlay.sublayers.count != 3 || overlay.superlayer != sw.layer) return;
+    CGRect b = sw.bounds;
+    if (CGRectIsEmpty(b)) return;
+
+    LKSTheme theme = (gLKSTheme >= 0 && gLKSTheme < LKSThemeCount) ? gLKSTheme
+                                                                  : LKSThemeSharingan;
+    BOOL rtl = (sw.effectiveUserInterfaceLayoutDirection ==
+                UIUserInterfaceLayoutDirectionRightToLeft);
+    CGFloat w = b.size.width, h = b.size.height;
+    CGFloat endX = (on != rtl) ? (w - h / 2.0) : (h / 2.0);
+
+    CALayer *day  = overlay.sublayers[1];
+    CALayer *knob = overlay.sublayers[2];
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    day.opacity = on ? 1.0f : 0.0f;
+    knob.position = CGPointMake(endX, h / 2.0);
+    UIImage *ki = [LKSThemeRenderer knobImageForTheme:theme on:on];
+    if (ki.CGImage) knob.contents = (__bridge id)ki.CGImage;
+    [CATransaction commit];
+}
+
 static void LKSScheduleSwitch(UISwitch *sw) {
     if (!NSThread.isMainThread) return;
     // 1.9.9：与参考插件 ScheduleSwitch 对齐 —— 必须真正上屏（window 非空）
@@ -576,13 +637,60 @@ static void LKSScheduleSwitch(UISwitch *sw) {
 
 #pragma mark - valueChanged target（照搬参考：用户在开关上点一下也会触发重绘）
 
+// 2.4.0：只有「值真的变了」的那一刻才允许播过渡动画。
+// 之前是靠「上次外观指纹」判断，一旦某个开关的 isOn 被 App 绕过 setOn: 直接改掉，
+// 指纹就会长期对不上，之后每次列表重排都会把它再「假动画」一遍 ——
+// 表现就是拨第一个闹钟，下面几个跟着一起亮一下。这里记一个时间戳，
+// 0.8 秒内才算有效，从源头上杜绝串台。
+static void LKSMarkTouched(UISwitch *sw, BOOL on) {
+    objc_setAssociatedObject(sw, &kLKSTouchKey, @(CFAbsoluteTimeGetCurrent()),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(sw, &kLKSTouchOnKey, @(on),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static NSTimeInterval LKSSinceTouch(UISwitch *sw) {
+    NSNumber *stamp = objc_getAssociatedObject(sw, &kLKSTouchKey);
+    if (!stamp) return 1.0e9;
+    return CFAbsoluteTimeGetCurrent() - stamp.doubleValue;
+}
+
+// 2.4.1：一道兜底。人不可能在 80 毫秒内拨动两个不同的开关，所以只要
+// 短时间内有第二个开关也发来 valueChanged，那一定是 App 在批量同步状态
+//（闹钟列表刷新就是这么干的：拨一个，把所有行的开关重新过一遍）。
+// 这种情况下把两边的动画标记一起撤掉 —— 宁可不播，也不要串台。
+static __weak UISwitch *gLKSLastTouchSw;
+static CFAbsoluteTime gLKSLastTouchAt;
+
 static void LKSActionValueChanged(UISwitch *sw, __unused SEL selector, __unused id sender) {
+    // 只有走到这里才算「用户真的拨了」。UISwitch 的 target-action 只在手指
+    // 操作后发 UIControlEventValueChanged，App 调 setOn: 不会经过这里。
+    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+    UISwitch *last = gLKSLastTouchSw;
+    if (last && last != sw && (now - gLKSLastTouchAt) < 0.08) {
+        objc_setAssociatedObject(sw,   &kLKSTouchOnKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        objc_setAssociatedObject(last, &kLKSTouchOnKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        gLKSLastTouchSw = nil;
+    } else {
+        gLKSLastTouchSw = sw;
+        gLKSLastTouchAt = now;
+        LKSMarkTouched(sw, sw.isOn);
+    }
     LKSScheduleSwitch(sw);
 }
 
 static void LKSEnsureActionTarget(UISwitch *sw, SEL action) {
     if (!action) return;
-    if (objc_getAssociatedObject(sw, &kLKSActionKey)) return;
+    // 2.4.1：有些列表控制器会 removeTarget:action:forControlEvents:AllEvents
+    // 把我们的 target 一起清掉，之后就再也收不到「用户真的拨了」的信号。
+    // 这里每次都确认一次：已经被摘掉就重新挂（挂重复也只是多调一次，无害）。
+    NSArray<NSString *> *acts = [sw actionsForTarget:sw
+                                     forControlEvent:UIControlEventValueChanged];
+    BOOL present = [acts containsObject:NSStringFromSelector(action)];
+    if (present) {
+        objc_setAssociatedObject(sw, &kLKSActionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        return;
+    }
     objc_setAssociatedObject(sw, &kLKSActionKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [sw addTarget:sw action:action forControlEvents:UIControlEventValueChanged];
 }
@@ -629,13 +737,19 @@ static void LKSDidMoveToWindow(UISwitch *sw, SEL selector) {
 static void LKSSetOn(UISwitch *sw, SEL selector, BOOL on) {
     BOOL changed = NSThread.isMainThread && sw.window && (sw.isOn != on);
     if (gOrigSetOn) gOrigSetOn(sw, selector, on);
-    if (changed) LKSScheduleSwitch(sw);
+    // 2.4.1：这里绝不打「用户拨动」标记。UITableView 复用 cell 时，
+    // App 会拿一个状态还停在旧值的开关重新 setOn:（值确实变了），
+    // 2.4.0 把它当成用户操作，于是「拨第一个、第二个跟着动」。
+    // 重绘照旧（纹理要对），但动画只认 valueChanged 这条路。
+    if (changed) { LKSApplyVisualStateInline(sw, on); LKSScheduleSwitch(sw); }
 }
 
 static void LKSSetOnAnimated(UISwitch *sw, SEL selector, BOOL on, BOOL animated) {
     BOOL changed = NSThread.isMainThread && sw.window && (sw.isOn != on);
     if (gOrigSetOnAnimated) gOrigSetOnAnimated(sw, selector, on, animated);
-    if (changed) LKSScheduleSwitch(sw);
+    // 2.4.1：同上，程序化改值只重绘、不动画。
+    // 2.4.2：同步切一次，避免「旧纹理 + 新值」的那一帧被看见。
+    if (changed) { LKSApplyVisualStateInline(sw, on); LKSScheduleSwitch(sw); }
 }
 
 static void LKSSetEnabled(UISwitch *sw, SEL selector, BOOL enabled) {

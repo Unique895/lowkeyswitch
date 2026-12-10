@@ -37,8 +37,35 @@ typedef NS_ENUM(NSInteger, LKSTheme) {
 + (nullable UIImage *)knobImageForTheme:(LKSTheme)theme on:(BOOL)on;
 
 /// 写轮眼的三勾玉路径，坐标系为 24 x 24（原点左上，中心 12,12）。
-/// 注入层把它放进独立的 CAShapeLayer，空闲时可以缓慢旋转。
 + (UIBezierPath *)tomoePath;
+
+#pragma mark - 写轮眼旋转动效（2.2.0）
+
+/// 常驻慢转：整块圆盘匀速旋转，默认 8 秒一圈。
+/// 圆盘本身径向对称，转起来看到的就是三勾玉在走。
+/// 动画由 CA 渲染服务器执行，不产生每帧回调、不占 CPU；
+/// 层离开层树时动画随之消失，无需手动清理。
+/// 已在转、或正处于「拨动加速」中时，重复调用是空操作。
++ (void)startIdleSpinOnLayer:(CALayer *)layer;
+
+/// 停掉常驻慢转（离屏 / 关主题 / 减弱动态效果时调用）。
++ (void)stopIdleSpinOnLayer:(CALayer *)layer;
+
+/// 拨动瞬间：转满一圈。开启（reverse=NO）走 0.52s ease-out，转完接回慢转；
+/// 关闭（reverse=YES）反向转 0.46s，转完停住。两种方向结束时相位都回到
+/// 起点（±2π），所以摘掉动画不会有跳帧。resumeIdle 为 NO 时不接慢转。
++ (void)playKickSpinOnLayer:(CALayer *)layer reverse:(BOOL)reverse resumeIdle:(BOOL)resumeIdle;
+
+/// 兼容旧调用：等价于 reverse:NO resumeIdle:YES。
++ (void)playAcceleratedSpinOnLayer:(CALayer *)layer;
+
+/// 2.4.0：三套主题统一的「拨动动效」入口。全部交给 CA 渲染服务器执行，
+/// 不产生每帧回调：
+///   写轮眼   → 整盘转满一圈（1.6s）
+///   日月星辰 → 自转半圈 + 缩放脉冲（太阳/月亮像天体转过来）
+///   清晰条纹 → 自转四分之一圈 + 缩放脉冲（斜纹盘卡到位）
+/// turningOn 决定旋转方向；动画都以上屏默认值收尾，摘掉不跳帧。
++ (void)playKickEffectOnLayer:(CALayer *)layer theme:(LKSTheme)theme turningOn:(BOOL)on;
 
 /// 设置页用的静态预览：轨道 + 滑块合成的 51 x 31 圆角图。
 + (nullable UIImage *)previewImageForTheme:(LKSTheme)theme;

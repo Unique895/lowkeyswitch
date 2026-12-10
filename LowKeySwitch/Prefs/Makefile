@@ -11,9 +11,8 @@ LowKeySwitchPrefs_INSTALL_PATH = /Library/PreferenceBundles
 LowKeySwitchPrefs_BUNDLE_RESOURCE_DIRS = Resources
 
 # 复用主工程的主题渲染器（提供主题名称/描述/主色）
-LowKeySwitchPrefs_FILES = LKSRootListController.m LKSStylePreviewController.m \
-                          LKSDiagnosticController.m \
-                          LKSCells.m LKSSettingsHeaderView.m \
+# 2.3.0：诊断报告、二级预览页、顶部大卡片全部下线，对应源文件不再参与编译。
+LowKeySwitchPrefs_FILES = LKSRootListController.m LKSCells.m \
                           ../LKSThemeRenderer.m ../LKSPrefs.m
 LowKeySwitchPrefs_CFLAGS = -fobjc-arc -I../
 LowKeySwitchPrefs_FRAMEWORKS = UIKit Preferences

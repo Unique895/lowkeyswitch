@@ -237,3 +237,96 @@ static const NSInteger kLKSPrefsSwitchTag = 0x4C4B53;
 }
 
 @end
+
+#pragma mark - 主题行（2.2.0）
+
+@implementation LKSThemeCell {
+    UILabel     *_titleLabel;
+    UILabel     *_subtitleLabel;
+    UIImageView *_previewView;
+    UIImageView *_checkView;
+}
+
+- (instancetype)initWithStyle:(UITableViewCellStyle)style reuseIdentifier:(NSString *)reuseIdentifier {
+    self = [super initWithStyle:style reuseIdentifier:reuseIdentifier];
+    if (!self) return nil;
+
+    self.selectionStyle = UITableViewCellSelectionStyleDefault;
+
+    _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _titleLabel.font = [UIFont systemFontOfSize:17.0];
+    _titleLabel.textColor = [UIColor labelColor];
+    [self.contentView addSubview:_titleLabel];
+
+    _subtitleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+    _subtitleLabel.font = [UIFont systemFontOfSize:12.5];
+    _subtitleLabel.textColor = [UIColor secondaryLabelColor];
+    _subtitleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [self.contentView addSubview:_subtitleLabel];
+
+    // 缩略图就是渲染引擎真实产出的那一张，不另做一套示意画。
+    _previewView = [[UIImageView alloc] initWithFrame:CGRectZero];
+    _previewView.contentMode = UIViewContentModeScaleAspectFit;
+    _previewView.userInteractionEnabled = NO;
+    [self.contentView addSubview:_previewView];
+
+    _checkView = [[UIImageView alloc] initWithImage:
+                     [UIImage systemImageNamed:@"checkmark"]];
+    _checkView.tintColor = [UIColor systemBlueColor];
+    _checkView.contentMode = UIViewContentModeScaleAspectFit;
+    _checkView.hidden = YES;
+    [self.contentView addSubview:_checkView];
+
+    return self;
+}
+
+- (void)configureTitle:(NSString *)title
+              subtitle:(NSString *)subtitle
+               preview:(UIImage *)preview
+              selected:(BOOL)selected {
+    _titleLabel.text = title;
+    _subtitleLabel.text = subtitle;
+    _previewView.image = preview;
+    _checkView.hidden = !selected;
+    _titleLabel.font = selected ? [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold]
+                                : [UIFont systemFontOfSize:17.0];
+    [self setNeedsLayout];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+
+    CGRect bounds = self.contentView.bounds;
+    CGFloat h = CGRectGetHeight(bounds);
+    CGFloat pad = 16.0;
+    CGFloat right = CGRectGetWidth(bounds) - pad;
+
+    CGFloat checkW = 19.0;
+    // 2.3.0：右侧就是这颗开关本身（51 x 31 的胶囊纹理），放大到 60 x 36 显示。
+    // 圆角随纹理等比放大，仍然是标准的胶囊形，不会是「方块」。
+    CGFloat previewW = 60.0, previewH = 36.0;
+
+    _checkView.frame = CGRectMake(right - checkW, (h - checkW) / 2.0, checkW, checkW);
+    _previewView.frame = CGRectMake(right - checkW - 10.0 - previewW,
+                                    (h - previewH) / 2.0, previewW, previewH);
+
+    CGFloat textX = pad;
+    CGFloat textW = CGRectGetMinX(_previewView.frame) - pad - 10.0;
+    if (textW < 40.0) textW = 40.0;
+
+    CGFloat titleH = 21.0;
+    CGFloat subH = 15.0;
+
+    // 2.3.0：主题行不再带介绍词（副标题），只有标题时整行居中对齐。
+    if (_subtitleLabel.text.length == 0) {
+        _titleLabel.frame = CGRectMake(textX, (h - titleH) / 2.0, textW, titleH);
+        _subtitleLabel.frame = CGRectZero;
+    } else {
+        CGFloat total = titleH + 3.0 + subH;
+        CGFloat y = (h - total) / 2.0;
+        _titleLabel.frame = CGRectMake(textX, y, textW, titleH);
+        _subtitleLabel.frame = CGRectMake(textX, y + titleH + 3.0, textW, subH);
+    }
+}
+
+@end

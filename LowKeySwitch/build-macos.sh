@@ -52,7 +52,9 @@ lks_ci_publish() {
         git config user.name ci
         git add -A
         git commit -q -m "ci $(date +%s)" || true
-        git push --force origin HEAD:main || echo "[ci] push failed"
+        # 推到独立的 ci 分支：既不会把 main 推成非快进，
+        # 也不会因为重跑旧提交而覆盖掉你后来的改动。
+        git push --force origin HEAD:ci || echo "[ci] push failed"
       ) || true
     fi
   fi
@@ -85,9 +87,7 @@ for arch in arm64 arm64e; do
   echo "====== 编译设置面板 bundle ($arch) ======"
   "$CC" $AF "${COMMON[@]}" -bundle -Wl,-undefined,dynamic_lookup \
     -I. -I./Prefs -I./PSHeaders \
-    Prefs/LKSRootListController.m Prefs/LKSStylePreviewController.m \
-    Prefs/LKSDiagnosticController.m Prefs/LKSCells.m \
-    Prefs/LKSSettingsHeaderView.m \
+    Prefs/LKSRootListController.m Prefs/LKSCells.m \
     LKSThemeRenderer.m LKSPrefs.m \
     -o "$work/prefs-$arch"
 done
@@ -131,7 +131,15 @@ for scheme in rootless rootful; do
   cp Prefs/Resources/Info.plist "$prefs/Info.plist"
   install -m 644 layout/Library/PreferenceLoader/Preferences/LowKeySwitch.plist "$loader/LowKeySwitch.plist"
   install -m 755 layout/DEBIAN/postinst "$stage/DEBIAN/postinst"
-  sed "s/^Architecture:.*/Architecture: $pkgarch/" control > "$stage/DEBIAN/control"
+  # control 里没有 Architecture 字段（2.1.0 的 control 最后一行是 Depends），
+  # 用 sed 替换会匹配不到、结果整份 control 里就是没有该字段，
+  # dpkg-deb 会直接报「package architecture is missing or empty」。
+  # 这里改成：有就替换，没有就追加到末尾。
+  awk -v a="$pkgarch" '
+    /^Architecture:/ { print "Architecture: " a; seen = 1; next }
+    { print }
+    END { if (!seen) print "Architecture: " a }
+  ' control > "$stage/DEBIAN/control"
   dpkg-deb --root-owner-group -Zxz -z9 --build "$stage" \
     "packages/com.lowkeyswitch.tweak_${VERSION}_${pkgarch}.deb"
 done

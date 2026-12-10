@@ -17,6 +17,7 @@
 
 #import "LKSThemeRenderer.h"
 #import <os/lock.h>
+#import <objc/runtime.h>
 #import <math.h>
 
 #ifndef M_PI
@@ -117,24 +118,26 @@ static void LKSTopSheen(CGContextRef ctx, CGRect rect, CGFloat alpha) {
 static CGFloat const kSharinganArcCX    = 34.6;   // C 形描边圆心（关态朝向）
 static CGFloat const kSharinganArcCY    = 15.5;
 static CGFloat const kSharinganArcR     = 12.95;  // 由参考图 row31 / 顶端灰度剖面定标
-static CGFloat const kSharinganArcW     = 3.20;
+static CGFloat const kSharinganArcW     = 3.70;   // 2.4.0：描边加粗，做成「粗开口环」
 static CGFloat const kSharinganArcSweep = 92.0;   // 端点角度 -92° → +92°，开口朝滑块
 static CGFloat const kSharinganFlowerX  = 37.0;   // 花槽中心（关态朝向）
 static CGFloat const kSharinganFlowerY  = 15.5;
-static CGFloat const kSharinganPetalOrbit = 4.72; // 花瓣圆心到花心的距离
-static CGFloat const kSharinganPetalR     = 2.05;
-static CGFloat const kSharinganFlowerR    = 3.15; // 花心圆（略小于月亮，让月牙占满花心）
-static CGFloat const kSharinganMoonR      = 3.35; // 满月 / 月牙半径
-static CGFloat const kSharinganFlowerAlpha = 0.34;// 花槽：纯白叠在轨道上的不透明度
+static CGFloat const kSharinganPetalOrbit = 4.60; // 花瓣圆心到花心的距离
+static CGFloat const kSharinganPetalR     = 1.95;
+static CGFloat const kSharinganFlowerR    = 3.02; // 花心圆（略小于月亮，让月牙占满花心）
+static CGFloat const kSharinganMoonR      = 3.30; // 满月 / 月牙半径
+static CGFloat const kSharinganFlowerAlpha = 0.40;// 花槽：纯白叠在轨道上的不透明度
 
-static CGFloat const kSharinganTomoeOrbit = 6.45;  // 勾玉头圆心到滑块中心的距离
-static CGFloat const kSharinganTomoeHead  = 2.40;  // 勾玉头半径
-static CGFloat const kSharinganTomoeSweep = 1.20;  // 勾玉尾扫过的弧度
-static CGFloat const kSharinganTomoeIn    = 0.22;  // 勾玉尾向圆心收的比例
+static CGFloat const kSharinganTomoeOrbit = 5.05;  // 勾玉头圆心到滑块中心的距离（2.4.0 收小，给白圈留位置）
+static CGFloat const kSharinganTomoeHead  = 2.10;  // 勾玉头半径
+static CGFloat const kSharinganTomoeSweep = 1.30;  // 勾玉尾扫过的弧度
+static CGFloat const kSharinganTomoeIn    = 0.26;  // 勾玉尾向圆心收的比例
 static CGFloat const kSharinganTomoeTaper = 1.15;  // 勾玉尾收细的幂次
-static CGFloat const kSharinganTomoeWidth = 0.70;  // 尾巴根部宽度 = 头半径 * 该系数
-static CGFloat const kSharinganPupilR     = 2.60;  // 中心白点
-static CGFloat const kSharinganDiscR      = 11.65; // 圆盘半径（24 坐标系，正好贴合滑块）
+static CGFloat const kSharinganTomoeWidth = 0.56;  // 尾巴根部宽度 = 头半径 * 该系数
+static CGFloat const kSharinganPupilR     = 1.55;  // 中心瞳（2.4.0 收小）
+static CGFloat const kSharinganDiscR      = 11.65; // 白钮半径（24 坐标系，正好贴合滑块）
+static CGFloat const kSharinganScleraR    = 9.15;  // 内圈眼白半径
+static CGFloat const kSharinganIrisR      = 7.55;  // 虹膜盘半径（三勾玉画在它上面）
 
 #pragma mark - 写轮眼：基础图元
 
@@ -143,6 +146,17 @@ static void LKSDot(CGContextRef ctx, CGFloat cx, CGFloat cy, CGFloat r, unsigned
 }
 
 /// 五角星（points 顶点数，R 外半径，r 内半径）。
+// 2.4.0：圆形内做垂直渐变（先裁圆再铺色），用来画旋钮的白圆 / 眼白 / 虹膜。
+// 直接铺渐变会画到圆外，所以必须先裁。
+static void LKSShadeDot(CGContextRef ctx, CGFloat cx, CGFloat cy, CGFloat r,
+                        unsigned top, unsigned bottom) {
+    CGContextSaveGState(ctx);
+    CGContextAddEllipseInRect(ctx, CGRectMake(cx - r, cy - r, r * 2, r * 2));
+    CGContextClip(ctx);
+    LKSVerticalGradient(ctx, CGRectMake(cx - r, cy - r, r * 2, r * 2), top, bottom);
+    CGContextRestoreGState(ctx);
+}
+
 static UIBezierPath *LKSStarPath(CGPoint c, CGFloat R, CGFloat r, NSUInteger points) {
     UIBezierPath *path = [UIBezierPath bezierPath];
     NSUInteger n = points * 2;
@@ -214,8 +228,10 @@ static void LKSLens(CGContextRef ctx, CGFloat cx, CGFloat cy, CGFloat r,
 /// 所有装饰只按「关态朝向」画一次，on 时把整张 51x31 左右镜像 ——
 /// 这样滑块换到哪一边，装饰永远精确落在另一侧，不会因为两套坐标写歪。
 static void LKSDrawSharinganTrack(CGContextRef ctx, CGRect rect, BOOL on) {
-    LKSVerticalGradient(ctx, rect, on ? 0x9DB2C2 : 0x8E8E8E,
-                                  on ? 0x7492A8 : 0x6A6A6A);
+    // 2.4.0：开 rgb(120,158,190) 蓝灰 / 关 rgb(120,116,120) 深灰，
+    // 上下各浮动约 6% 给一点体积感。
+    LKSVerticalGradient(ctx, rect, on ? 0x82A6C5 : 0x827E82,
+                                  on ? 0x6E96B7 : 0x6E6A6E);
 
     CGContextSaveGState(ctx);
     if (on) {
@@ -238,21 +254,16 @@ static void LKSDrawSharinganTrack(CGContextRef ctx, CGRect rect, BOOL on) {
     CGContextAddPath(ctx, arc.CGPath);
     CGContextStrokePath(ctx);
 
-    // 2) 固定装饰：一颗亮星 + 一颗暗星 + 上下各一对小圆点
-    UIBezierPath *star = LKSStarPath(CGPointMake(28.8, 8.2), 1.50, 0.62, 5);
-    CGContextSetFillColorWithColor(ctx, LKSColor(kInk, 1).CGColor);
+    // 2) 固定装饰：一颗四角星 + 上下各两颗小圆点（开 / 关同一套）
+    UIBezierPath *star = LKSStarPath(CGPointMake(28.5, 7.2), 2.10, 0.50, 4);
+    CGContextSetFillColorWithColor(ctx, LKSColor(kInk, 0.95).CGColor);
     CGContextAddPath(ctx, star.CGPath);
     CGContextFillPath(ctx);
 
-    UIBezierPath *spark = LKSStarPath(CGPointMake(33.6, 5.0), 1.05, 0.45, 5);
-    CGContextSetFillColorWithColor(ctx, LKSColor(kInk, 0.50).CGColor);
-    CGContextAddPath(ctx, spark.CGPath);
-    CGContextFillPath(ctx);
-
-    LKSDot(ctx, 23.4,  3.4, 0.95, kInk, 0.75);
-    LKSDot(ctx, 26.8,  3.2, 1.00, kInk, 0.24);
-    LKSDot(ctx, 23.4, 27.6, 0.95, kInk, 0.75);
-    LKSDot(ctx, 26.8, 27.8, 1.00, kInk, 0.23);
+    LKSDot(ctx, 23.0,  3.8, 0.98, kInk, 0.78);
+    LKSDot(ctx, 26.4,  3.3, 1.06, kInk, 0.42);
+    LKSDot(ctx, 23.0, 27.2, 0.98, kInk, 0.78);
+    LKSDot(ctx, 26.4, 27.7, 1.06, kInk, 0.42);
 
     // 3) 8 瓣花凹槽：8 个小圆 + 花心圆合成一条路径，一次非零填充，
     //    重叠处不会因为多次叠加而颜色加深。
@@ -274,9 +285,10 @@ static void LKSDrawSharinganTrack(CGContextRef ctx, CGRect rect, BOOL on) {
     CGContextFillPath(ctx);
     CGPathRelease(flower);
 
-    // 4) 月亮：开态满月；关态白圆挖掉偏右下的一块变成月牙（偶奇填充，镂空处透出花槽）
+    // 4) 空端的花心：开态是一颗白点；关态白圆挖掉偏右下的一块变成弯月
+    //    （偶奇填充，镂空处透出花槽）
     if (on) {
-        LKSDot(ctx, kSharinganFlowerX, kSharinganFlowerY, kSharinganMoonR, kInk, 1.0);
+        LKSDot(ctx, kSharinganFlowerX, kSharinganFlowerY, kSharinganMoonR - 0.45, kInk, 1.0);
     } else {
         UIBezierPath *moon = [UIBezierPath bezierPathWithOvalInRect:
             CGRectMake(kSharinganFlowerX - kSharinganMoonR,
@@ -354,20 +366,22 @@ static void LKSDrawSharinganKnob(CGContextRef ctx, CGRect circle, BOOL on) {
     CGContextScaleCTM(ctx, u, u);
     CGContextTranslateCTM(ctx, -12, -12);
 
-    // 先裁圆再上色，否则渐变会铺到画布四角、把圆画成圆角方
-    UIBezierPath *disc = [UIBezierPath bezierPathWithOvalInRect:
-        CGRectMake(12 - kSharinganDiscR, 12 - kSharinganDiscR,
-                   kSharinganDiscR * 2, kSharinganDiscR * 2)];
-    [disc addClip];
+    // 2.4.0 结构（由外到内）：
+    //   白色大圆钮 → 内圈眼白 → 深色虹膜盘 → 三颗白勾玉 + 中心瞳。
+    // 开 / 关是同一颗白色圆钮，只有虹膜盘随状态微调冷暖。
 
-    // 外圈：极轻的上下渐变（不用径向高光，勾玉旋转时高光会跟着晃，显脏）
-    LKSVerticalGradient(ctx, CGRectMake(12 - kSharinganDiscR, 12 - kSharinganDiscR,
-                                        kSharinganDiscR * 2, kSharinganDiscR * 2),
-                        on ? 0xBFD0DC : 0xB2B2B2, on ? 0xB4C4D0 : 0xA8A8A8);
-    // 内盘：更亮的一圈，最后 10% 才柔化边缘
-    LKSLens(ctx, 12, 12, 8.60, on ? 0xD8E4EE : 0xC4C4C4, 0.86);
+    // 1) 白色大圆钮：上纯白、下略压暗，避免在浅色轨道上看不出边界
+    LKSShadeDot(ctx, 12, 12, kSharinganDiscR, 0xFFFFFF, 0xEFF4F8);
 
-    // 三勾玉：头圆 + 螺旋尾，逐个填充（纯白不透明，重叠也不会镂空）
+    // 2) 内圈眼白：比钮身暗一档，做出「眼白包住虹膜」的层次
+    LKSShadeDot(ctx, 12, 12, kSharinganScleraR, 0xE8EFF6, 0xD6E1EB);
+
+    // 3) 虹膜盘：深灰蓝；勾玉是纯白，压在深盘上才立得住
+    LKSShadeDot(ctx, 12, 12, kSharinganIrisR,
+                on ? 0x606D7C : 0x625E63,
+                on ? 0x4A5563 : 0x4E4A4F);
+
+    // 4) 三勾玉：头圆 + 螺旋尾，逐个填充（纯白不透明，重叠也不会镂空）
     UIColor *white = LKSColor(0xFFFFFF, 1.0);
     CGContextSetFillColorWithColor(ctx, white.CGColor);
     for (int i = 0; i < 3; i++) {
@@ -384,7 +398,8 @@ static void LKSDrawSharinganKnob(CGContextRef ctx, CGRect circle, BOOL on) {
                                 kSharinganTomoeHead * 2, kSharinganTomoeHead * 2),
                 0xFFFFFF, 1.0);
     }
-    // 中心白点
+
+    // 5) 中心瞳
     LKSDot(ctx, 12, 12, kSharinganPupilR, 0xFFFFFF, 1.0);
 
     CGContextRestoreGState(ctx);
@@ -551,9 +566,9 @@ static UIBezierPath *LKSTomoePath24(void) {
 
 + (NSString *)detailForTheme:(LKSTheme)theme {
     switch (theme) {
-        case LKSThemeSharingan: return @"灰底三勾玉、八瓣花槽与月牙，开启时缓缓转动";
-        case LKSThemeCelestial: return @"夜空弯月、白昼小太阳，星光会闪烁";
-        case LKSThemeStripes:   return @"45 度斜纹，干净利落，几乎零开销";
+        case LKSThemeSharingan: return @"灰底三勾玉，八瓣花槽与月牙";
+        case LKSThemeCelestial: return @"夜空弯月与白昼小太阳";
+        case LKSThemeStripes:   return @"45 度斜纹，干净利落";
         default:                return @"尚未选择主题";
     }
 }
@@ -617,6 +632,143 @@ static UIBezierPath *LKSTomoePath24(void) {
 
 + (UIBezierPath *)tomoePath {
     return LKSTomoePath24();
+}
+
+#pragma mark - 写轮眼旋转动效（2.2.0）
+
+// 慢转一整圈的秒数。8 秒比常见 GIF 慢很多，静止盯着看只是「微微在走」，
+// 不会在列表里一屏十几个开关时抢注意力。
+static NSString *const kLKSIdleSpinKey  = @"lksIdleSpin";
+static NSString *const kLKSAccelSpinKey = @"lksAccelSpin";
+static NSString *const kLKSKickRotateKey = @"lksKickRotate";
+static NSString *const kLKSKickPulseKey  = @"lksKickPulse";
+static const NSTimeInterval kLKSIdleSpinPeriod  = 8.0;
+static const NSTimeInterval kLKSAccelSpinPeriod = 1.60;  // 2.4.0：一圈 1.6 秒
+// 关闭时反向转回去的时长，比开启略短、用 ease-in-out，
+// 手感像「被拨回去」，而不是又加速冲一圈。
+static const NSTimeInterval kLKSKickBackPeriod = 1.60;  // 2.4.0：关也转满一圈，同样 1.6 秒
+static char kLKSSpinWantsIdleKey;
+
++ (void)startIdleSpinOnLayer:(CALayer *)layer {
+    if (!layer) return;
+    if ([layer animationForKey:kLKSIdleSpinKey]) return;
+    // 正在做「拨动加速」时不接管：等它 0.52s 后自己接回慢转，
+    // 两个动画同时作用在 transform.rotation.z 上会互相覆盖。
+    if ([layer animationForKey:kLKSAccelSpinKey]) return;
+
+    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    spin.fromValue = @(0.0);
+    spin.toValue   = @(M_PI * 2.0);
+    spin.duration  = kLKSIdleSpinPeriod;
+    spin.repeatCount = HUGE_VALF;      // 无限循环，由渲染服务器驱动
+    spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
+    spin.removedOnCompletion = NO;
+    [layer addAnimation:spin forKey:kLKSIdleSpinKey];
+}
+
++ (void)stopIdleSpinOnLayer:(CALayer *)layer {
+    if (!layer) return;
+    [layer removeAnimationForKey:kLKSIdleSpinKey];
+}
+
++ (void)playKickSpinOnLayer:(CALayer *)layer reverse:(BOOL)reverse resumeIdle:(BOOL)resumeIdle {
+    if (!layer) return;
+
+    // 先卸掉常驻慢转，再补一整圈：
+    //   开启 → 0 转满 +2π，结束相位与慢转起点重合，接回慢转无跳变；
+    //   关闭 → 0 转到 -2π，视觉上同样是整圈，但方向相反，看完就停住。
+    // 两种情况结束时角度都等价于 0（模 2π），所以模型层不需要改，
+    // 动画被移除的瞬间不会跳帧。
+    [layer removeAnimationForKey:kLKSIdleSpinKey];
+    [layer removeAnimationForKey:kLKSAccelSpinKey];
+
+    CGFloat turn = reverse ? -M_PI * 2.0 : M_PI * 2.0;
+    NSTimeInterval duration = reverse ? kLKSKickBackPeriod : kLKSAccelSpinPeriod;
+    CAMediaTimingFunctionName curve = kCAMediaTimingFunctionEaseInEaseOut;
+
+    CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    spin.fromValue = @(0.0);
+    spin.toValue   = @(turn);
+    spin.duration  = duration;
+    spin.timingFunction = [CAMediaTimingFunction functionWithName:curve];
+    spin.removedOnCompletion = YES;
+    [layer addAnimation:spin forKey:kLKSAccelSpinKey];
+
+    // 记下这次拨动结束后该不该继续慢转。快速连拨时，先前排队的那个
+    // dispatch 块会读到最新值，不会把「已经关掉」的开关又转起来。
+    objc_setAssociatedObject(layer, &kLKSSpinWantsIdleKey, @(resumeIdle),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    // 关闭态不接慢转：转回去之后应当静下来，而不是继续慢慢转。
+    if (!resumeIdle) return;
+
+    __weak CALayer *weakLayer = layer;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)((duration + 0.02) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        CALayer *strong = weakLayer;
+        if (!strong || !strong.superlayer) return;   // 已离屏，不再挂动画
+        NSNumber *wantsIdle = objc_getAssociatedObject(strong, &kLKSSpinWantsIdleKey);
+        if (!wantsIdle.boolValue) return;            // 期间又被关掉了
+        [LKSThemeRenderer startIdleSpinOnLayer:strong];
+    });
+}
+
+/// 2.4.0：三套主题的拨动动效。写轮眼交给 playKickSpinOnLayer（1.6s 整圈），
+/// 另外两套是「自转 + 缩放脉冲」：转动给图案方向感，脉冲补上落位的重量感。
++ (void)playKickEffectOnLayer:(CALayer *)layer theme:(LKSTheme)theme turningOn:(BOOL)on {
+    if (!layer) return;
+
+    switch (theme) {
+        case LKSThemeSharingan:
+            [self playKickSpinOnLayer:layer reverse:!on resumeIdle:NO];
+            break;
+
+        case LKSThemeCelestial:
+            // 太阳 / 月亮：像天体一样转半圈，同时涨一下再落回原大小
+            [self playKickRotateOnLayer:layer angle:(on ? M_PI : -M_PI) duration:0.62];
+            [self playKickPulseOnLayer:layer peak:1.08 duration:0.62];
+            break;
+
+        case LKSThemeStripes:
+            // 斜纹盘：转四分之一圈，配合滑块滑动，像「卡」到位
+            [self playKickRotateOnLayer:layer angle:(on ? M_PI_2 : -M_PI_2) duration:0.52];
+            [self playKickPulseOnLayer:layer peak:1.06 duration:0.52];
+            break;
+
+        default:
+            break;
+    }
+}
+
+/// 一次性自转：0 → angle，结束后移除，模型值不变。
++ (void)playKickRotateOnLayer:(CALayer *)layer angle:(CGFloat)angle duration:(NSTimeInterval)d {
+    if (!layer) return;
+    [layer removeAnimationForKey:kLKSKickRotateKey];
+    CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+    a.fromValue = @(0.0);
+    a.toValue   = @(angle);
+    a.duration  = d;
+    a.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+    a.removedOnCompletion = YES;
+    [layer addAnimation:a forKey:kLKSKickRotateKey];
+}
+
+/// 一次性缩放脉冲：1 → peak → 1。用关键帧而不是 spring，
+/// 保证首尾都在 1.0，动画摘掉时不会留下尺寸差。
++ (void)playKickPulseOnLayer:(CALayer *)layer peak:(CGFloat)peak duration:(NSTimeInterval)d {
+    if (!layer) return;
+    [layer removeAnimationForKey:kLKSKickPulseKey];
+    CAKeyframeAnimation *p = [CAKeyframeAnimation animationWithKeyPath:@"transform.scale"];
+    p.values    = @[@1.0, @(peak), @1.0];
+    p.keyTimes  = @[@0.0, @0.42, @1.0];
+    p.duration  = d;
+    p.removedOnCompletion = YES;
+    [layer addAnimation:p forKey:kLKSKickPulseKey];
+}
+
++ (void)playAcceleratedSpinOnLayer:(CALayer *)layer {
+    [self playKickSpinOnLayer:layer reverse:NO resumeIdle:NO];
 }
 
 + (UIImage *)previewImageForTheme:(LKSTheme)theme {

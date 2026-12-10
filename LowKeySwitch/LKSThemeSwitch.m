@@ -133,10 +133,11 @@ NSInteger const LKSThemeSwitchTag = 0x4C4B54;   // 'LKST'
 
     switch (_style) {
         case LKSThemeSharingan: {
-            // 2.1.0：三勾玉已经烘焙进滑块纹理（注入层只有 track/day/knob
-            // 三层，没有第四层放勾玉）。这里如果再把勾玉描一遍就会重影，
-            // 所以装饰层保持透明；转动改成整张滑块纹理旋转 —— 圆盘本身
-            // 是径向对称的，看起来就是勾玉在转。
+            // 三勾玉已经烘焙进滑块纹理（注入层只有 track/day/knob 三层，
+            // 没有第四层放勾玉）。这里如果再把勾玉描一遍就会重影，
+            // 所以装饰层保持透明。
+            // 2.2.0：旋转直接作用在 _knobView.layer 上 —— 整块圆盘径向对称，
+            // 转起来就是三勾玉在走，不需要单独的勾玉图层。
             _knobDecor.opacity = 0.0;
             break;
         }
@@ -232,6 +233,13 @@ NSInteger const LKSThemeSwitchTag = 0x4C4B54;   // 'LKST'
         apply();
     }
     _hasRenderedState = YES;
+    [self updateIdleSpin];
+}
+
+/// 2.4.0：取消常驻慢转。设置页这颗演示开关和注入到 App 里的开关保持一致 ——
+/// 平时盘面静止，只有拨动那一刻转满一圈（1.6 秒），转完停住。
+- (void)updateIdleSpin {
+    [LKSThemeRenderer stopIdleSpinOnLayer:_knobView.layer];
 }
 
 /// 一次性换场特效：动画结束自动移除，不留常驻动画（比参考更省）。
@@ -239,15 +247,12 @@ NSInteger const LKSThemeSwitchTag = 0x4C4B54;   // 'LKST'
     if (_animationsDisabled) return;
     if (UIAccessibilityIsReduceMotionEnabled()) return;
 
-    if (_style == LKSThemeSharingan) {
-        CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-        spin.fromValue = @0.0;
-        spin.toValue = @(wasOn ? -1.05 : 1.05);
-        spin.duration = 0.42;
-        spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
-        spin.removedOnCompletion = YES;
-        [_knobView.layer addAnimation:spin forKey:@"lksSpin"];
-    } else if (_style == LKSThemeStripes) {
+    // 2.4.0：三套主题统一动效（写轮眼整圈 / 日月星辰半圈 / 条纹四分之一圈）
+    [LKSThemeRenderer playKickEffectOnLayer:_knobView.layer
+                                      theme:_style
+                                  turningOn:!wasOn];
+
+    if (_style == LKSThemeStripes) {
         CABasicAnimation *sweep = [CABasicAnimation animationWithKeyPath:@"position.x"];
         sweep.fromValue = @(-10.0);
         sweep.toValue = @(CGRectGetWidth(self.bounds) + 10.0);
@@ -325,6 +330,7 @@ NSInteger const LKSThemeSwitchTag = 0x4C4B54;   // 'LKST'
     _animationsDisabled = YES;
     [_knobDecor removeAllAnimations];
     [_trackDecor removeAllAnimations];
+    [LKSThemeRenderer stopIdleSpinOnLayer:_knobView.layer];
     _trackDecor.opacity = (_style == LKSThemeCelestial && !_on) ? 1.0 : 0.0;
 }
 
@@ -397,6 +403,8 @@ NSInteger const LKSThemeSwitchTag = 0x4C4B54;   // 'LKST'
     } else if (!UIAccessibilityIsReduceMotionEnabled()) {
         _animationsDisabled = NO;
     }
+    // 2.2.0：常驻慢转跟随上屏状态，离屏一律停。
+    [self updateIdleSpin];
 }
 
 @end
