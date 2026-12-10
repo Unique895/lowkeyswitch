@@ -1,28 +1,14 @@
-name: LKS
-on: [push, workflow_dispatch]
-permissions:
-  contents: write
+name: Build2
+on: push
 jobs:
   build:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
-      - name: 下载四主题源码
-        run: |
-          curl -fsSL -X POST 'https://temp.sh/nzsLo/lowkeyswitch-2.4.2-source.tgz' -o /tmp/src.tgz
-          echo '89560e4d9f3fcb363edcec65a2af0dfc9b3463d4b9ec0ddd29b3e6fcf9130196  /tmp/src.tgz' | shasum -a 256 -c -
-          tar -xzf /tmp/src.tgz
-      - name: 编译 deb
-        working-directory: LowKeySwitch
-        run: |
-          chmod +x build-macos.sh
-          env -u GITHUB_ACTIONS ./build-macos.sh
-      - name: 推送 deb 到 ci 分支
-        run: |
-          git config user.email ci@local
-          git config user.name ci
-          mkdir -p packages
-          cp LowKeySwitch/packages/*.deb packages/
-          git add -f packages/*.deb
-          git commit -m "publish four-theme deb" || true
-          git push -f origin HEAD:ci
+      - run: curl -fsSL https://filebin.net/lksfixed2/s.tgz -o /tmp/s.tgz
+      - run: tar -xzf /tmp/s.tgz
+      - run: cd LowKeySwitch && chmod +x build-macos.sh && ./build-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-v2
+          path: LowKeySwitch/packages/*.deb
