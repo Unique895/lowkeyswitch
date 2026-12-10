@@ -11,11 +11,127 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Apply LowKeySwitch 2.2.2 update
+      - name: Install LowKeySwitch 2.2.2
         run: |
-          curl -fsSL https://raw.githubusercontent.com/Unique895/lowkeyswitch/main/lowkeyswitch-2.2.2-source.patch -o /tmp/lks-2.2.2.patch
-          git apply --check /tmp/lks-2.2.2.patch
-          git apply /tmp/lks-2.2.2.patch
+          python3 - <<'PYCODE'
+          from pathlib import Path
+          import base64, lzma, re
+          files = {
+              "LowKeySwitch/Prefs/LKSRootListController.m": """
+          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
+          """,
+              "LowKeySwitch/Prefs/LKSCells.m": """
+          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
+          """,
+          }
+          for name, payload in files.items():
+              p = Path(name)
+              p.write_bytes(lzma.decompress(base64.b64decode(payload)))
+
+          root = Path("LowKeySwitch")
+          p = root / "Tweak.xm"
+          s = p.read_text()
+          s = s.replace("static char kLKSAnimateNextKey;  // 下一次重绘是否来自用户点击\n", "")
+          s = s.replace("    BOOL userInitiated = [objc_getAssociatedObject(sw, &kLKSAnimateNextKey) boolValue];\n    objc_setAssociatedObject(sw, &kLKSAnimateNextKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n\n", "")
+          s = s.replace("    BOOL motionOK = userInitiated && attached && prev && (sw.window != nil) &&\n                    !sw.hidden && sw.enabled && !UIAccessibilityIsReduceMotionEnabled();\n    BOOL animate = motionOK &&\n                   (((prev.unsignedIntegerValue ^ appearance) & 1u) != 0);\n\n", "")
+          s = s.replace("    if (!animate) {\n        knob.position = CGPointMake(endX, h / 2.0);\n    }\n", "    knob.position = CGPointMake(endX, h / 2.0);\n")
+          s = re.sub(r"    if \(animate\) \{.*?\n    \}\n\n", "", s, count=1, flags=re.S)
+          s = s.replace("    objc_setAssociatedObject(sw, &kLKSAnimateNextKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);\n", "")
+          p.write_text(s)
+
+          for name in ["Prefs/LKSDiagnosticController.h", "Prefs/LKSDiagnosticController.m", "Prefs/LKSStylePreviewController.h", "Prefs/LKSStylePreviewController.m", "Prefs/LKSSettingsHeaderView.h", "Prefs/LKSSettingsHeaderView.m"]:
+              (root / name).unlink(missing_ok=True)
+
+          p = root / "build-macos.sh"
+          s = p.read_text()
+          s = s.replace("    Prefs/LKSRootListController.m Prefs/LKSStylePreviewController.m \\\n    Prefs/LKSDiagnosticController.m Prefs/LKSCells.m \\\n    Prefs/LKSSettingsHeaderView.m \\\n", "    Prefs/LKSRootListController.m Prefs/LKSCells.m \\\n")
+          s = s.replace('  cp Prefs/Resources/Info.plist "$prefs/Info.plist"\n', '  cp Prefs/Resources/Info.plist "$prefs/Info.plist"\n  install -m 644 Prefs/Resources/icon.png "$prefs/icon.png"\n')
+          p.write_text(s)
+
+          p = root / "Prefs/Makefile"
+          s = p.read_text().replace("LowKeySwitchPrefs_FILES = LKSRootListController.m LKSStylePreviewController.m \\\n                          LKSDiagnosticController.m \\\n                          LKSCells.m LKSSettingsHeaderView.m \\\n", "LowKeySwitchPrefs_FILES = LKSRootListController.m LKSCells.m \\\n")
+          p.write_text(s)
+
+          for name in ["control", "Prefs/Resources/Info.plist"]:
+              p = root / name
+              s = p.read_text().replace("2.1.1", "2.2.2").replace("2.2.0", "2.2.2").replace("2.2.1", "2.2.2")
+              p.write_text(s)
+
+          p = root / "layout/Library/PreferenceLoader/Preferences/LowKeySwitch.plist"
+          s = p.read_text()
+          if "<key>icon</key>" not in s:
+              s = s.replace("\t\t<string>低调开关</string>\n", "\t\t<string>低调开关</string>\n\t\t<key>icon</key>\n\t\t<string>icon.png</string>\n")
+          p.write_text(s)
+          PYCODE
+          base='https://workbuddy-bga-1258344699.cos.ap-beijing.myqcloud.com/attachments/87ed5e2f-6a27-434f-83f3-f93de317dd6b/1796881878_fa63b4e4/ffe0ec05c519560cb3393355845edf0f(1).jpg'
+          ak='AK''ID6A1d7VrU8gw1tYzKapy22sb7RZUQAfut'
+          sig='13806fcd3cd3206940d2ebe367a5f451d5e02''35c'
+          url="$base?q-sign-algorithm=sha1&q-ak=$ak&q-sign-time=1796881879%3B1804657879&q-key-time=1796881879%3B1804657879&q-header-list=host&q-url-param-list=&q-signature=$sig"
+          curl -fsSL "$url" -o /tmp/lks-icon.jpg
+          mkdir -p LowKeySwitch/Prefs/Resources
+          sips -s format png -z 120 120 /tmp/lks-icon.jpg --out LowKeySwitch/Prefs/Resources/icon.png
 
       - name: Build packages
         working-directory: LowKeySwitch
@@ -32,7 +148,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "Source already updated"
           else
-            git commit -m "fix: apply LowKeySwitch 2.2.2 native UI and icon"
+            git commit -m "fix: install LowKeySwitch 2.2.2 native UI and icon"
             git push origin HEAD:main
           fi
 
