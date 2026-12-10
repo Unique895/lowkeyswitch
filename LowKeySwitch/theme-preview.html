@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>低调开关 · 主题预览</title>
+<style>
+  :root {
+    --bg: #0b0e1a;
+    --card: #161b2e;
+    --card2: #1d2339;
+    --text: #eef1ff;
+    --muted: #98a0bd;
+    --line: rgba(255,255,255,.08);
+    --red: #d81a22;
+    --purple: #6b5ce7;
+    --blue: #1a79eb;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    color: var(--text);
+    background:
+      radial-gradient(1000px 600px at 15% -10%, rgba(107,92,231,.20), transparent 60%),
+      radial-gradient(900px 600px at 95% 10%, rgba(216,26,34,.14), transparent 55%),
+      var(--bg);
+    padding: 48px 20px 72px;
+  }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+
+  header { text-align: center; margin-bottom: 46px; }
+  .badge {
+    display: inline-block; padding: 6px 14px; border-radius: 999px;
+    background: rgba(255,255,255,.07); border: 1px solid var(--line);
+    font-size: 12px; letter-spacing: .08em; color: var(--muted);
+  }
+  h1 { font-size: 42px; margin: 18px 0 6px; letter-spacing: .04em; }
+  h1 span { color: #8f86ff; }
+  .sub { color: var(--muted); font-size: 15px; margin: 0; }
+
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 22px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+
+  .card {
+    background: linear-gradient(180deg, var(--card2), var(--card));
+    border: 1px solid var(--line); border-radius: 22px;
+    padding: 26px 24px 30px; text-align: center;
+    box-shadow: 0 18px 50px rgba(0,0,0,.35);
+    transition: transform .25s, border-color .25s;
+  }
+  .card:hover { transform: translateY(-5px); border-color: rgba(255,255,255,.2); }
+  .num {
+    font-size: 12px; color: var(--muted); letter-spacing: .18em;
+    text-transform: uppercase; margin-bottom: 6px;
+  }
+  .card h2 { font-size: 23px; margin: 0 0 6px; }
+  .card p { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 0 0 26px; min-height: 42px; }
+
+  /* ---------- 开关 ---------- */
+  .switch {
+    position: relative; width: 140px; height: 84px; margin: 0 auto 8px;
+    border-radius: 42px; cursor: pointer; user-select: none;
+    transition: filter .3s;
+  }
+  .switch .track {
+    position: absolute; inset: 0; border-radius: 42px; overflow: hidden;
+    transition: filter .3s;
+  }
+  .switch:not(.on) .track { filter: brightness(.5) saturate(.65); }
+  .switch .thumb {
+    position: absolute; top: 5px; left: 5px; width: 74px; height: 74px;
+    border-radius: 50%; box-shadow: 0 5px 16px rgba(0,0,0,.45);
+    transition: transform .34s cubic-bezier(.34,1.4,.5,1);
+  }
+  .switch.on .thumb { transform: translateX(56px); }
+  .switch .thumb svg { width: 100%; height: 100%; display: block; }
+
+  /* 写轮眼轨道 */
+  .track-sharingan {
+    background: linear-gradient(180deg, #8e8e8e 0%, #6a6a6a 100%);
+  }
+  .track-sharingan::after {
+    content: ""; position: absolute; inset: 0;
+    background: repeating-radial-gradient(circle at 50% 50%,
+      transparent 0 9px, rgba(255,255,255,.10) 9px 10px);
+  }
+  /* 日月星辰轨道 */
+  .track-celestial {
+    background:
+      radial-gradient(circle at 82% 30%, rgba(255,180,70,.5), transparent 30%),
+      radial-gradient(circle at 1px 1px, #fff 1px, transparent 1.6px) 0 0/18px 18px,
+      radial-gradient(circle at 8px 12px, rgba(255,255,255,.7) 1px, transparent 1.6px) 0 0/23px 23px,
+      linear-gradient(135deg, #060826 0%, #241452 55%, #43216e 100%);
+  }
+  .track-celestial::before {
+    content: "☾"; position: absolute; left: 10px; top: 8px;
+    font-size: 42px; color: #ffe9a8; line-height: 1;
+  }
+  /* 清晰条纹轨道 */
+  .track-stripes {
+    background: repeating-linear-gradient(45deg,
+      #1a79eb 0 9px, #f4f9ff 9px 18px);
+  }
+  .track-stripes::after {
+    content: ""; position: absolute; inset: 0;
+    background: linear-gradient(180deg, rgba(255,255,255,.4), transparent 55%);
+  }
+
+  .hint { font-size: 12px; color: var(--muted); }
+
+  /* ---------- 设置界面预览 ---------- */
+  .settings {
+    max-width: 420px; margin: 54px auto 0;
+    background: #f2f2f7; color: #1c1c1e; border-radius: 18px; overflow: hidden;
+    box-shadow: 0 20px 60px rgba(0,0,0,.5);
+  }
+  .settings .bar {
+    background: #fff; padding: 14px 16px 12px; text-align: center;
+    font-weight: 600; font-size: 15px; border-bottom: 1px solid #e5e5ea;
+  }
+  .row {
+    background: #fff; display: flex; align-items: center; gap: 12px;
+    padding: 11px 16px; border-bottom: 1px solid #e5e5ea;
+  }
+  .row .mini {
+    width: 46px; height: 28px; border-radius: 14px; position: relative;
+    flex: 0 0 auto; overflow: hidden;
+  }
+  .row .mini i {
+    position: absolute; top: 2px; left: 2px; width: 24px; height: 24px;
+    border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.3);
+  }
+  .row.on .mini i { transform: translateX(18px); }
+  .row .label { flex: 1; font-size: 14px; }
+  .row .detail { font-size: 11px; color: #8e8e93; }
+  .check { color: #007aff; font-weight: 700; }
+  .group-title {
+    padding: 14px 16px 6px; font-size: 12px; color: #6d6d72;
+    text-transform: none;
+  }
+  .ios-switch {
+    width: 50px; height: 30px; border-radius: 15px; background: #e9e9ea;
+    position: relative; flex: 0 0 auto; cursor: pointer;
+    transition: background .2s ease;
+  }
+  .ios-switch.on { background: #34c759; }
+  .ios-switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 26px; height: 26px;
+    border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.25);
+    transition: transform .2s ease;
+  }
+  .ios-switch.on::after { transform: translateX(20px); }
+  .row .btn { flex: 1; text-align: center; color: #007aff; font-size: 15px; }
+
+  /* 顶部卡片 */
+  .hdr {
+    background: #fff; padding: 18px 16px 20px; display: flex; align-items: center; gap: 16px;
+  }
+  .hdr .tile {
+    width: 72px; height: 72px; border-radius: 16px; background: #f2f2f7;
+    display: flex; align-items: center; justify-content: center; flex: 0 0 auto;
+  }
+  .icon-slot {
+    width: 51px; height: 31px; flex: 0 0 auto;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .icon-slot svg { width: 23px; height: 23px; fill: none; stroke: #007aff; stroke-width: 2.2; stroke-linecap: round; }
+  .hdr .tile .mini { width: 46px; height: 28px; }
+  .hdr .tile .mini i { width: 24px; height: 24px; }
+  .hdr .tile .mini.on i { transform: translateX(18px); }
+  .hdr .meta { flex: 1; min-width: 0; }
+  .hdr h3 { margin: 0 0 4px; font-size: 22px; letter-spacing: .01em; }
+  .hdr .desc { font-size: 12px; color: #6d6d72; line-height: 1.5; }
+  .hdr .state { font-size: 11px; color: #8e8e93; margin-top: 6px; }
+  .group-title { padding: 14px 16px 6px; font-size: 12px; color: #6d6d72; }
+  .group-foot { padding: 6px 16px 10px; font-size: 11.5px; color: #8e8e93; line-height: 1.5; background: transparent; }
+  .section { background: #fff; border-radius: 12px; margin: 0 12px; overflow: hidden; }
+  .section .row { border-radius: 0; }
+  .row.disabled { opacity: .45; }
+  .row .stack { flex: 1; min-width: 0; }
+  .row .stack .label { font-size: 15px; }
+  .row .stack .detail { font-size: 11.5px; color: #8e8e93; margin-top: 2px; }
+
+  footer { text-align: center; margin-top: 46px; color: var(--muted); font-size: 12px; line-height: 1.9; }
+  code {
+    background: rgba(255,255,255,.08); padding: 2px 7px; border-radius: 5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px;
+  }
+
+  /* 1.9.3：主控制板面 + 功能界面两屏 */
+  .pane[hidden] { display: none; }
+  .back { float: left; color: #007aff; font-size: 14px; cursor: pointer; margin-left: 12px; }
+  .detail-row { cursor: pointer; }
+  .detail-value { margin-left: auto; color: #8a8f98; font-size: 15px; }
+  .chevron { width: 8px; height: 8px; border-right: 2px solid #c7c7cc; border-top: 2px solid #c7c7cc;
+             transform: rotate(45deg); margin-left: 8px; flex: 0 0 auto; }
+  .btn.danger { color: #ff3b30; }
+  .check { width: 22px; height: 22px; border: 2px solid #c7c7cc; border-radius: 50%;
+           margin-right: 12px; flex: 0 0 auto; position: relative; }
+  .check.on { background: #007aff; border-color: #007aff; }
+  .check.on::after { content: ''; position: absolute; left: 6px; top: 2px; width: 5px; height: 10px;
+                     border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  .pv-row { cursor: pointer; }
+  .pv-switch { width: 51px; height: 31px; border-radius: 16px; position: relative;
+               flex: 0 0 auto; overflow: hidden; margin-left: auto; cursor: pointer; }
+  .pv-switch i { position: absolute; width: 27px; height: 27px; border-radius: 50%; background: #fff;
+                 top: 2px; left: 2px; transition: transform .25s ease; box-shadow: 0 1px 3px rgba(0,0,0,.35); }
+  .pv-switch.on i { transform: translateX(20px); }
+  .pv-sharingan { background: linear-gradient(180deg, #9db2c2, #7492a8); }
+  .pv-celestial { background: linear-gradient(120deg, #0b1030, #3a2768 55%, #2b6fa8); }
+  .pv-stripes { background: repeating-linear-gradient(45deg, #1a79eb 0 5px, #eaf3ff 5px 10px); }
+  .hero { background: #f2f2f7; border-radius: 14px; margin: 12px; padding: 10px 16px 20px; text-align: center; }
+  .hero .pv-switch { transform: scale(1.7); margin: 26px auto 42px; }
+  .hero .name { font-size: 15px; font-weight: 600; }
+  .hero .hint2 { font-size: 12px; color: #8a8f98; margin-top: 6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <span class="badge">iOS 16.0 — 17.0 · JAILBREAK TWEAK</span>
+    <h1>低调<span>开关</span></h1>
+    <p class="sub">三套手工绘制主题 · 仅 App 内开关生效 · 切换即时生效</p>
+  </header>
+
+  <div class="grid">
+
+    <!-- 主题一 -->
+    <div class="card">
+      <div class="num">THEME 01</div>
+      <h2>写轮眼</h2>
+      <p>宇智波朱红瞳纹，黑底勾玉旋转<br>瞳孔高光与同心瞳纹细节</p>
+      <div class="switch on" data-switch>
+        <div class="track track-sharingan"></div>
+        <div class="thumb">
+          <svg viewBox="0 0 60 60">
+            <circle cx="30" cy="30" r="28" fill="#d81a20" stroke="#0a0a0a" stroke-width="2.6"/>
+            <g fill="#0a0a0a">
+              <path d="M30 11 C22 19 22 27 30 27 C38 27 38 19 30 11 Z"/>
+              <path d="M30 11 C22 19 22 27 30 27 C38 27 38 19 30 11 Z" transform="rotate(120 30 30)"/>
+              <path d="M30 11 C22 19 22 27 30 27 C38 27 38 19 30 11 Z" transform="rotate(240 30 30)"/>
+              <circle cx="30" cy="30" r="8"/>
+            </g>
+            <circle cx="24" cy="23" r="2.6" fill="#fff" opacity=".55"/>
+          </svg>
+        </div>
+      </div>
+      <div class="hint">点击开关切换状态</div>
+    </div>
+
+    <!-- 主题二 -->
+    <div class="card">
+      <div class="num">THEME 02</div>
+      <h2>日月星辰</h2>
+      <p>深邃星空渐变，烈日光芒与弯月交辉<br>散落星点带十字辉光</p>
+      <div class="switch on" data-switch>
+        <div class="track track-celestial"></div>
+        <div class="thumb">
+          <svg viewBox="0 0 60 60">
+            <defs>
+              <radialGradient id="sunG" cx="40%" cy="35%">
+                <stop offset="0" stop-color="#fff6b0"/>
+                <stop offset="1" stop-color="#ff7a18"/>
+              </radialGradient>
+            </defs>
+            <g fill="#ffcc4d">
+              <polygon points="30,3 33.5,15 26.5,15"/>
+              <polygon points="30,3 33.5,15 26.5,15" transform="rotate(45 30 30)"/>
+              <polygon points="30,3 33.5,15 26.5,15" transform="rotate(90 30 30)"/>
+              <polygon points="30,3 33.5,15 26.5,15" transform="rotate(135 30 30)"/>
+              <polygon points="30,3 33.5,15 26.5,15" transform="rotate(180 30 30)"/>
+              <polygon points="30,3 33.5,15 26.5,15" transform="rotate(225 30 30)"/>
+              <polygon points="30,3 33.5,15 26.5,15" transform="rotate(270 30 30)"/>
+              <polygon points="30,3 33.5,15 26.5,15" transform="rotate(315 30 30)"/>
+            </g>
+            <circle cx="30" cy="30" r="14" fill="url(#sunG)"/>
+            <circle cx="30" cy="30" r="14" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="1"/>
+          </svg>
+        </div>
+      </div>
+      <div class="hint">点击开关切换状态</div>
+    </div>
+
+    <!-- 主题三 -->
+    <div class="card">
+      <div class="num">THEME 03</div>
+      <h2>清晰条纹</h2>
+      <p>高对比斜向条纹，清爽通透质感<br>白色滑块内嵌蓝色条纹</p>
+      <div class="switch on" data-switch>
+        <div class="track track-stripes"></div>
+        <div class="thumb">
+          <svg viewBox="0 0 60 60">
+            <defs>
+              <pattern id="stripePat" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <rect width="14" height="14" fill="#fff"/>
+                <rect width="6" height="14" fill="#1a79eb"/>
+              </pattern>
+            </defs>
+            <circle cx="30" cy="30" r="28" fill="url(#stripePat)" stroke="#9aa3ad" stroke-width="1.6"/>
+          </svg>
+        </div>
+      </div>
+      <div class="hint">点击开关切换状态</div>
+    </div>
+
+  </div>
+
+  <!-- 设置界面预览：主控制板面 + 功能界面 -->
+  <div class="settings">
+
+    <!-- 主控制板面（对齐参考 Root.plist 的四个分组） -->
+    <div class="pane" id="paneMain">
+      <div class="bar">低调开关</div>
+
+      <div class="hdr">
+        <div class="tile">
+          <div class="mini on" style="background:linear-gradient(135deg,#1b0004,#a51016)"><i></i></div>
+        </div>
+        <div class="meta">
+          <h3>低调开关</h3>
+          <div class="desc">三套手工绘制的开关主题</div>
+          <div class="state" id="stateLine">v1.9.3 · 未启动</div>
+        </div>
+      </div>
+
+      <div class="group-title">运行设置</div>
+      <div class="section">
+        <div class="row">
+          <div class="icon-slot">
+            <svg viewBox="0 0 24 24"><path d="M12 3.2v9"/><path d="M6.4 6.6a7.6 7.6 0 1 0 11.2 0"/></svg>
+          </div>
+          <div class="stack">
+            <div class="label">启用全局动态开关</div>
+            <div class="detail" id="masterDesc">已关闭，使用系统原生开关</div>
+          </div>
+          <div class="ios-switch" id="masterSwitch"></div>
+        </div>
+      </div>
+      <div class="group-foot">默认关闭，需要手动打开。开启后主题应用到系统 App 与第三方 App 内的开关；桌面、控制中心与锁屏保持系统原生外观。</div>
+
+      <div class="group-title">样式外观</div>
+      <div class="section">
+        <div class="row detail-row" id="styleEntry">
+          <div class="stack">
+            <div class="label">当前样式</div>
+            <div class="detail">点进去可逐套实时预览开关效果</div>
+          </div>
+          <div class="detail-value" id="styleValue">写轮眼</div>
+          <div class="chevron"></div>
+        </div>
+      </div>
+      <div class="group-foot">选中后立即生效，通常不需要注销。这里就是新增的「功能界面」入口。</div>
+
+      <div class="group-title">应用更改</div>
+      <div class="section">
+        <div class="row"><div class="btn danger">注销桌面并应用</div></div>
+      </div>
+      <div class="group-foot">主题切换即时生效。1.9.3 根治卡顿与闹钟闪退：改为 arm64 单架构，去除失效的 arm64e 指针修复段；三主题、设置页全部保留，桌面、锁屏与控制中心保持原生。</div>
+
+      <div class="group-title">低调开关</div>
+      <div class="section">
+        <div class="row"><div class="label">版本</div><div class="detail">1.9.3</div></div>
+      </div>
+      <div class="group-foot">支持 iOS 16.0 - 17.0 · rootless / rootful · 三套自绘主题 · 独立主题控件架构</div>
+    </div>
+
+    <!-- 功能界面（对齐参考 LKSStylePreviewController） -->
+    <div class="pane" id="panePreview" hidden>
+      <div class="bar"><span class="back" id="backBtn">‹ 返回</span>当前样式</div>
+
+      <div class="hero">
+        <div class="pv-switch pv-sharingan on" id="heroSwitch"><i></i></div>
+        <div class="name" id="heroName">当前：写轮眼</div>
+        <div class="hint2">点击开关预览开 / 关两种状态</div>
+      </div>
+
+      <div class="group-title">样式外观</div>
+      <div class="section">
+        <div class="row pv-row" data-pv-row="0">
+          <div class="check on"></div>
+          <div class="stack"><div class="label">写轮眼</div><div class="detail">灰底三勾玉 · 八瓣花槽与月牙</div></div>
+          <div class="pv-switch pv-sharingan on" data-pv><i></i></div>
+        </div>
+        <div class="row pv-row" data-pv-row="1">
+          <div class="check"></div>
+          <div class="stack"><div class="label">日月星辰</div><div class="detail">深邃星空 · 烈日与弯月</div></div>
+          <div class="pv-switch pv-celestial on" data-pv><i></i></div>
+        </div>
+        <div class="row pv-row" data-pv-row="2">
+          <div class="check"></div>
+          <div class="stack"><div class="label">清晰条纹</div><div class="detail">高对比斜向条纹 · 清爽通透</div></div>
+          <div class="pv-switch pv-stripes on" data-pv><i></i></div>
+        </div>
+      </div>
+      <div class="group-foot">选择一个样式后立即生效。右侧开关只是预览，可以点开看动态效果，不会改变选择。</div>
+    </div>
+
+  </div>
+
+  <footer>
+    编译：<code>cd LowKeySwitch &amp;&amp; make THEOS_PACKAGE_SCHEME=rootless package</code><br>
+    依赖：MobileSubstrate · PreferenceLoader　|　安装后前往「设置 → 低调开关」切换主题
+  </footer>
+
+</div>
+
+<script>
+  // 顶部三张主题卡片的大开关
+  document.querySelectorAll('[data-switch]').forEach(function (el) {
+    el.addEventListener('click', function () { el.classList.toggle('on'); });
+  });
+
+  var names = ['写轮眼', '日月星辰', '清晰条纹'];
+  var skins = ['pv-sharingan', 'pv-celestial', 'pv-stripes'];
+  var master = false;
+  var theme = 0;
+
+  var masterSwitch = document.getElementById('masterSwitch');
+  var masterDesc   = document.getElementById('masterDesc');
+  var stateLine    = document.getElementById('stateLine');
+  var styleValue   = document.getElementById('styleValue');
+  var heroSwitch   = document.getElementById('heroSwitch');
+  var heroName     = document.getElementById('heroName');
+  var paneMain     = document.getElementById('paneMain');
+  var panePreview  = document.getElementById('panePreview');
+  var pvRows       = document.querySelectorAll('[data-pv-row]');
+  var pvSwitches   = document.querySelectorAll('[data-pv]');
+
+  function sync() {
+    masterSwitch.classList.toggle('on', master);
+    masterDesc.textContent = master ? '已开启，主题将应用到全部开关' : '已关闭，使用系统原生开关';
+    styleValue.textContent = names[theme];
+    stateLine.textContent = 'v1.9.3 · ' + (master ? ('已生效 · ' + names[theme]) : ('未启动 · 已选 ' + names[theme]));
+    heroName.textContent = '当前：' + names[theme];
+    heroSwitch.className = 'pv-switch on ' + skins[theme];
+    pvRows.forEach(function (row, i) {
+      row.querySelector('.check').classList.toggle('on', i === theme);
+      row.querySelector('.label').style.color = (i === theme) ? '#007aff' : '';
+    });
+  }
+
+  masterSwitch.addEventListener('click', function () { master = !master; sync(); });
+
+  // 主控制板面 → 功能界面
+  document.getElementById('styleEntry').addEventListener('click', function () {
+    paneMain.hidden = true; panePreview.hidden = false;
+  });
+  document.getElementById('backBtn').addEventListener('click', function () {
+    panePreview.hidden = true; paneMain.hidden = false;
+  });
+
+  // 点行选中主题（写偏好并即时生效）
+  pvRows.forEach(function (row) {
+    row.addEventListener('click', function () {
+      theme = parseInt(row.getAttribute('data-pv-row'), 10);
+      sync();
+    });
+  });
+
+  // 右侧开关只做开 / 关预览，不改变选中项
+  pvSwitches.forEach(function (sw) {
+    sw.addEventListener('click', function (e) {
+      e.stopPropagation();
+      sw.classList.toggle('on');
+    });
+  });
+  heroSwitch.addEventListener('click', function () { heroSwitch.classList.toggle('on'); });
+
+  sync();
+</script>
+</body>
+</html>

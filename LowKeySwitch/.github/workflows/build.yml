@@ -1,0 +1,25 @@
+name: 构建低调开关 deb
+
+# 手动触发：Actions 页面点 "Run workflow" 即可。
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    # macOS 机器自带 Xcode（真正的 Apple clang + ld64），能产出带 PAC 签名的 arm64e。
+    runs-on: macos-14
+    steps:
+      - name: 检出源码
+        uses: actions/checkout@v4
+
+      - name: 构建 deb
+        run: |
+          chmod +x build-macos.sh
+          ./build-macos.sh
+
+      - name: 上传 deb 成品
+        uses: actions/upload-artifact@v4
+        with:
+          name: 低调开关-2.1.0-deb
+          path: packages/*.deb
+          if-no-files-found: error

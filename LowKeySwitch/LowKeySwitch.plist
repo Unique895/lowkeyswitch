@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Filter</key>
+	<dict>
+		<!-- 1.9.1 的过滤条件，按 elleKit 实际支持的键来写。
+		     elleKit 的 injector 只认 Bundles / Executables / Classes /
+		     CoreFoundationVersion 四个键，多个键之间是「或」关系，
+		     只要命中任意一条就注入。
+
+		     1.8.0 写了 ExcludedBundles / ExcludedExecutables —— elleKit
+		     根本不认这两个键。
+		     1.9.0 干脆一个 Filter 都不写 —— 变成「所有进程都注入」，
+		     rm、dpkg、各种守护进程全被强行加载 UIKit，当场崩溃，
+		     连安装时的 dpkg 都段错误。
+
+		     这里用两个互补条件：
+		       Bundles: 覆盖所有加载了 UIKit 的进程（系统 App + 第三方 App）；
+		       Classes: 进程里存在 UISwitch / UIWindow 类才注入。
+		     两条都只会在真正有 UI 的进程里命中，rm / dpkg / 守护进程
+		     没有 UIKit，就完全不会被注入。 -->
+
+		<key>Bundles</key>
+		<array>
+			<string>com.apple.UIKit</string>
+			<string>com.apple.UIKitCore</string>
+			<string>com.apple.Preferences</string>
+			<string>com.apple.springboard</string>
+		</array>
+
+		<key>Classes</key>
+		<array>
+			<string>UISwitch</string>
+			<string>UIWindow</string>
+		</array>
+	</dict>
+</dict>
+</plist>

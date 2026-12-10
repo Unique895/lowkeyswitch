@@ -1,0 +1,51 @@
+#!/bin/sh
+#
+# 低调开关 - 安装后清理
+#
+# 1.6.0（照搬参考成品 DayNightSwitch / DiDiaoSwitch 的 postinst）：
+#   参考成品只做 `killall -9 Preferences` 让设置重新加载入口，从不碰桌面，
+#   安装完「一点问题没有」。旧版本这里会在后台
+#   `sleep 2; killall -9 SpringBoard` 强制注销，属于非正常重启，下次解锁
+#   要重建图标与状态缓存，实测会明显卡十几秒。
+#   这里改成同样的做法：不强杀 SpringBoard，注销交给用户手动执行。
+#
+# 清理逻辑保留：很多人 rootless / rootful 两个包都装过，/Library 和
+# /var/jb/Library 下各有一份 dylib，会被同时加载。这里用 dpkg-query -L
+# 拿到本次安装真正拥有的文件，把不在清单里的另一套删掉。
+#
+
+PKG="com.lowkeyswitch.tweak"
+OWNED="$(dpkg-query -L "$PKG" 2>/dev/null || true)"
+
+for f in \
+    /Library/MobileSubstrate/DynamicLibraries/LowKeySwitch.dylib \
+    /Library/MobileSubstrate/DynamicLibraries/LowKeySwitch.plist \
+    /var/jb/Library/MobileSubstrate/DynamicLibraries/LowKeySwitch.dylib \
+    /var/jb/Library/MobileSubstrate/DynamicLibraries/LowKeySwitch.plist \
+    /Library/PreferenceLoader/Preferences/LowKeySwitch.plist \
+    /var/jb/Library/PreferenceLoader/Preferences/LowKeySwitch.plist
+do
+    case "$OWNED" in
+        *"$f"*) ;;
+        *)
+            if [ -f "$f" ]; then rm -f "$f" 2>/dev/null; fi
+            ;;
+    esac
+done
+
+for d in \
+    /Library/PreferenceBundles/LowKeySwitchPrefs.bundle \
+    /var/jb/Library/PreferenceBundles/LowKeySwitchPrefs.bundle
+do
+    case "$OWNED" in
+        *"$d"*) ;;
+        *)
+            if [ -d "$d" ]; then rm -rf "$d" 2>/dev/null; fi
+            ;;
+    esac
+done
+
+# 只让「设置」重新加载插件列表，安装后即可看到入口；不注销桌面。
+killall -9 Preferences 2>/dev/null || true
+
+exit 0

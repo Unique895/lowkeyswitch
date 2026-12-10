@@ -1,0 +1,9 @@
+Package: com.lowkeyswitch.tweak
+Name: 低调开关 (LowKeySwitch)
+Version: 2.1.0
+Description: iOS 16.0-17.0 专用开关美化插件。三套主题（写轮眼/日月星辰/清晰条纹），只在系统 App 与第三方 App 内生效。2.1.0：写轮眼换成「灰底三勾玉」新美术 —— 灰色轨道、白色 C 形描边、八瓣花槽里的月牙与满月、白色三勾玉圆盘，三勾玉直接烘焙进滑块纹理（修掉 2.0.0 真机上只见红眼不见勾玉的问题），切换时整盘转 60°。构建方式与 2.0.0 相同：macOS/Xcode（Apple clang + ld64）出 arm64+arm64e 双架构，arm64e 切片带 versioned ABI / PAC 签名（cpusubtype=0x80000002），objc 类指针可正确 readClass —— 生效、不卡、不崩三者兼得。
+Depiction: 三套手工绘制主题，无外部素材依赖，纯 CALayer 覆盖，不干扰系统布局。
+Maintainer: LowKeySwitch
+Author: LowKeySwitch
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.7100), preferenceloader
