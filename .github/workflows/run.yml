@@ -48,4 +48,3 @@ jobs:
           name: LowKeySwitch-debs
           path: artifacts/*.deb
           if-no-files-found: error
-1
