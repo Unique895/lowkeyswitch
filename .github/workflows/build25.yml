@@ -1,0 +1,89 @@
+name: Build25
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Restore source
+        run: |
+          rm -rf /tmp/s.b64 /tmp/build /tmp/s.tgz
+          ok=0
+          for u in "https://dpaste.org/MikdP/raw" "https://dpaste.org/0nnke/raw"; do
+            echo "下载源码: $u"
+            if curl -fsSL --max-time 120 -o /tmp/s.b64 "$u"; then
+              if python3 -c 'import base64;d=base64.b64decode(open("/tmp/s.b64","rb").read());open("/tmp/s.tgz","wb").write(d);print("tgz bytes:",len(d))'; then
+                ok=1; break
+              fi
+            fi
+          done
+          if [ "$ok" != "1" ]; then echo "::error::源码下载或解码失败"; exit 1; fi
+          echo "sha256: $(shasum -a 256 /tmp/s.tgz | cut -c1-16)  (期望 e33d56fe4ba572bd)"
+          tar -tzf /tmp/s.tgz | head -5
+          mkdir -p /tmp/build
+          tar -xzf /tmp/s.tgz -C /tmp/build
+          S=/tmp/build/LowKeySwitch
+          echo "源码版本: $(sed -n 's/^Version: //p' $S/control)"
+          echo "安静模式: $(grep -c 'kLKSQuietMode' $S/Tweak.xm)"
+          echo "注册表模式: $(grep -c 'LKS_REGISTRY_ONLY' $S/LKSThemeRenderer.m)"
+          echo "私有通道 hook(必须为0): $(grep -c 'gOrigSetOnVisual' $S/Tweak.xm || true)"
+          grep '^Version: ' $S/control | grep -q '2\.6\.8' || { echo "::error::版本号不是 2.6.8"; exit 1; }
+          if [ "$(grep -c 'kLKSQuietMode' $S/Tweak.xm)" -lt 3 ]; then echo "::error::安静模式没接上"; exit 1; fi
+          if [ "$(grep -c 'LKS_REGISTRY_ONLY' $S/LKSThemeRenderer.m)" -ne 14 ]; then echo "::error::注册表模式标记数量不对（应为 14 个绘制函数）"; exit 1; fi
+          if grep -q 'gOrigSetOnVisual' $S/Tweak.xm; then echo "::error::私有通道 hook 又回来了，会 objc_retain(0x1) 闪退"; exit 1; fi
+          if grep -q '80 \* NSEC_PER_MSEC' $S/Tweak.xm; then echo "::error::源码里还有 80ms 延时绘制队列"; exit 1; fi
+          ls -la $S
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "sdk: $(xcrun --sdk iphoneos --show-sdk-path || echo MISSING)"
+          echo "clang: $(xcrun --sdk iphoneos --find clang || echo MISSING)"
+          echo "ldid: $(command -v ldid || echo MISSING)"
+          echo "dpkg-deb: $(command -v dpkg-deb || echo MISSING)"
+          bash --version | head -1
+
+      - name: Build
+        run: |
+          set -eo pipefail
+          cd /tmp/build/LowKeySwitch
+          echo "pwd=$(pwd)"
+          ls -la
+          echo "===== 开始编译（完整输出，失败即停） ====="
+          bash build-macos.sh 2>&1 | tee /tmp/build.log
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          find /tmp/build -name '*.deb' -type f -print -exec cp -v {} dist/ \;
+          echo "----- dist -----"
+          ls -lh dist/ || true
+          if [ -z "$(ls -A dist 2>/dev/null)" ]; then
+            echo "::error::构建脚本返回成功，但没有任何 deb 产出"
+            find /tmp/build -maxdepth 4 -type d | head -40
+            exit 1
+          fi
+          rm -rf /tmp/chk && mkdir /tmp/chk
+          for d in dist/*arm64.deb; do dpkg-deb -x "$d" /tmp/chk; done
+          BIN=$(find /tmp/chk -name LowKeySwitch.dylib | head -1)
+          PREFS=$(find /tmp/chk -name LowKeySwitchPrefs -type f | head -1)
+          echo "dylib: $BIN  $(stat -c%s "$BIN" 2>/dev/null || stat -f%z "$BIN") 字节"
+          echo "prefs: $PREFS  $(stat -c%s "$PREFS" 2>/dev/null || stat -f%z "$PREFS") 字节（2.6.7 为 273088）"
+          for s in "2.6.8" "load prog=%s arch=%s uid=%d v=%s"; do
+            n=$(strings -a "$BIN" | grep -F -c "$s" || true)
+            echo "  指纹 [$s] = $n"
+          done
+          if ! strings -a "$BIN" | grep -q "2.6.8"; then echo "::error::二进制里没有 2.6.8 指纹"; exit 1; fi
+          if strings -a "$BIN" | grep -qF "notifyingVisualElement"; then echo "::error::私有通道 hook 仍在二进制里，会闪退"; exit 1; fi
+          PSIZE=$(stat -c%s "$PREFS" 2>/dev/null || stat -f%z "$PREFS")
+          if [ "$PSIZE" -gt 200000 ]; then echo "::error::设置页体积 $PSIZE 字节，注册表模式没生效（应明显小于 273088）"; exit 1; fi
+          echo "OK: 版本 2.6.8 / 无私有 hook / 设置页已瘦身"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-v25
+          if-no-files-found: error
+          path: dist/*.deb
