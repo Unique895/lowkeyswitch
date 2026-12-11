@@ -1,0 +1,85 @@
+name: Build24
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Restore source
+        run: |
+          rm -rf /tmp/s.b64 /tmp/build /tmp/s.tgz
+          ok=0
+          for u in "https://dpaste.org/vijEc/raw" "https://dpaste.org/raOuu/raw"; do
+            echo "下载源码: $u"
+            if curl -fsSL --max-time 120 -o /tmp/s.b64 "$u"; then
+              if python3 -c 'import base64;d=base64.b64decode(open("/tmp/s.b64","rb").read());open("/tmp/s.tgz","wb").write(d);print("tgz bytes:",len(d))'; then
+                ok=1; break
+              fi
+            fi
+          done
+          if [ "$ok" != "1" ]; then echo "::error::源码下载或解码失败"; exit 1; fi
+          echo "sha256: $(shasum -a 256 /tmp/s.tgz | cut -c1-16)  (期望 44d965357f199f71)"
+          tar -tzf /tmp/s.tgz | head -5
+          mkdir -p /tmp/build
+          tar -xzf /tmp/s.tgz -C /tmp/build
+          echo "源码版本: $(sed -n 's/^Version: //p' /tmp/build/LowKeySwitch/control)"
+          echo "诊断日志点: $(grep -c 'LKSTrace(' /tmp/build/LowKeySwitch/Tweak.xm)"
+          echo "隐藏子视图残留(必须为0): $(grep -c 'native.hidden' /tmp/build/LowKeySwitch/Tweak.xm)"
+          echo "私有通道 hook 代码(必须为0): $(grep -c 'gOrigSetOnVisual' /tmp/build/LowKeySwitch/Tweak.xm || true)"
+          grep '^Version: ' /tmp/build/LowKeySwitch/control | grep -q '2\.6\.7' || { echo "::error::版本号不是 2.6.7"; exit 1; }
+          if grep -q 'native.hidden' /tmp/build/LowKeySwitch/Tweak.xm; then echo "::error::源码里还残留隐藏子视图的代码"; exit 1; fi
+          if grep -q 'gOrigSetOnVisual' /tmp/build/LowKeySwitch/Tweak.xm; then echo "::error::私有通道 hook 又回来了，会 objc_retain(0x1) 闪退"; exit 1; fi
+          if [ "$(grep -c 'LKSTrace(' /tmp/build/LowKeySwitch/Tweak.xm)" -lt 4 ]; then echo "::error::诊断日志点数量不足"; exit 1; fi
+          if grep -q '80 \* NSEC_PER_MSEC' /tmp/build/LowKeySwitch/Tweak.xm; then echo "::error::源码里还有 80ms 延时绘制队列"; exit 1; fi
+          ls -la /tmp/build/LowKeySwitch
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "sdk: $(xcrun --sdk iphoneos --show-sdk-path || echo MISSING)"
+          echo "clang: $(xcrun --sdk iphoneos --find clang || echo MISSING)"
+          echo "ldid: $(command -v ldid || echo MISSING)"
+          echo "dpkg-deb: $(command -v dpkg-deb || echo MISSING)"
+          bash --version | head -1
+
+      - name: Build
+        run: |
+          set -eo pipefail
+          cd /tmp/build/LowKeySwitch
+          echo "pwd=$(pwd)"
+          ls -la
+          echo "===== 开始编译（完整输出，失败即停） ====="
+          bash build-macos.sh 2>&1 | tee /tmp/build.log
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          find /tmp/build -name '*.deb' -type f -print -exec cp -v {} dist/ \;
+          echo "----- dist -----"
+          ls -lh dist/ || true
+          if [ -z "$(ls -A dist 2>/dev/null)" ]; then
+            echo "::error::构建脚本返回成功，但没有任何 deb 产出"
+            find /tmp/build -maxdepth 4 -type d | head -40
+            exit 1
+          fi
+          rm -rf /tmp/chk && mkdir /tmp/chk
+          for d in dist/*arm64.deb; do dpkg-deb -x "$d" /tmp/chk; done
+          BIN=$(find /tmp/chk -name LowKeySwitch.dylib | head -1)
+          echo "dylib: $BIN"
+          for s in "2.6.7" "seton p=%s row=%s" "draw p=%s row=%s"; do
+            n=$(strings -a "$BIN" | grep -F -c "$s" || true)
+            echo "  指纹 [$s] = $n"
+          done
+          if ! strings -a "$BIN" | grep -q "2.6.7"; then echo "::error::二进制里没有 2.6.7 指纹"; exit 1; fi
+          if ! strings -a "$BIN" | grep -qF "seton p=%s row=%s"; then echo "::error::缺少 seton 诊断日志"; exit 1; fi
+          if strings -a "$BIN" | grep -qF "notifyingVisualElement"; then echo "::error::私有通道 hook 仍在二进制里，会闪退"; exit 1; fi
+          echo "OK: 无私有通道 hook，版本 2.6.7"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-v24
+          if-no-files-found: error
+          path: dist/*.deb
