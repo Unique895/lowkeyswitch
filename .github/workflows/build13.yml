@@ -11,7 +11,7 @@ jobs:
         run: |
           rm -rf /tmp/s.b64 /tmp/build /tmp/s.tgz
           ok=0
-          for u in "https://dpaste.org/UKHzK/raw" "https://dpaste.org/38L1H/raw"; do
+          for u in "https://dpaste.org/Lg638/raw" "https://dpaste.org/hC0J1/raw"; do
             echo "下载源码: $u"
             if curl -fsSL --max-time 150 -o /tmp/s.b64 "$u"; then
               if python3 -c 'import base64;d=base64.b64decode(open("/tmp/s.b64","rb").read());open("/tmp/s.tgz","wb").write(d);print("tgz bytes:",len(d))'; then
