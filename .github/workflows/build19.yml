@@ -1,0 +1,66 @@
+name: Build18
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Restore source
+        run: |
+          rm -rf /tmp/s.b64 /tmp/build /tmp/s.tgz
+          ok=0
+          for u in "https://dpaste.org/QmCN7/raw" "https://dpaste.org/5rab2/raw"; do
+            echo "下载源码: $u"
+            if curl -fsSL --max-time 120 -o /tmp/s.b64 "$u"; then
+              if python3 -c 'import base64;d=base64.b64decode(open("/tmp/s.b64","rb").read());open("/tmp/s.tgz","wb").write(d);print("tgz bytes:",len(d))'; then
+                ok=1; break
+              fi
+            fi
+          done
+          if [ "$ok" != "1" ]; then echo "::error::源码下载或解码失败"; exit 1; fi
+          echo "sha256: $(shasum -a 256 /tmp/s.tgz | cut -c1-16)  (期望 af62da69b07e8dc7)"
+          tar -tzf /tmp/s.tgz | head -5
+          mkdir -p /tmp/build
+          tar -xzf /tmp/s.tgz -C /tmp/build
+          echo "源码版本: $(sed -n 's/^Version: //p' /tmp/build/LowKeySwitch/control)"
+          ls -la /tmp/build/LowKeySwitch
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "sdk: $(xcrun --sdk iphoneos --show-sdk-path || echo MISSING)"
+          echo "clang: $(xcrun --sdk iphoneos --find clang || echo MISSING)"
+          echo "ldid: $(command -v ldid || echo MISSING)"
+          echo "dpkg-deb: $(command -v dpkg-deb || echo MISSING)"
+          bash --version | head -1
+
+      - name: Build
+        run: |
+          set -eo pipefail
+          cd /tmp/build/LowKeySwitch
+          echo "pwd=$(pwd)"
+          ls -la
+          echo "===== 开始编译（完整输出，失败即停） ====="
+          bash build-macos.sh 2>&1 | tee /tmp/build.log
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          find /tmp/build -name '*.deb' -type f -print -exec cp -v {} dist/ \;
+          echo "----- dist -----"
+          ls -lh dist/ || true
+          if [ -z "$(ls -A dist 2>/dev/null)" ]; then
+            echo "::error::构建脚本返回成功，但没有任何 deb 产出"
+            echo "----- 目录树 -----"
+            find /tmp/build -maxdepth 4 -type d | head -40
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-v18
+          if-no-files-found: error
+          path: dist/*.deb
