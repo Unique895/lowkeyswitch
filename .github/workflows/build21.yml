@@ -1,0 +1,77 @@
+name: Build21
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Restore source
+        run: |
+          rm -rf /tmp/s.b64 /tmp/build /tmp/s.tgz
+          ok=0
+          for u in "https://dpaste.org/C3j4n/raw" "https://dpaste.org/EWYi0/raw"; do
+            echo "下载源码: $u"
+            if curl -fsSL --max-time 120 -o /tmp/s.b64 "$u"; then
+              if python3 -c 'import base64;d=base64.b64decode(open("/tmp/s.b64","rb").read());open("/tmp/s.tgz","wb").write(d);print("tgz bytes:",len(d))'; then
+                ok=1; break
+              fi
+            fi
+          done
+          if [ "$ok" != "1" ]; then echo "::error::源码下载或解码失败"; exit 1; fi
+          echo "sha256: $(shasum -a 256 /tmp/s.tgz | cut -c1-16)  (期望 01328c21548e4337)"
+          tar -tzf /tmp/s.tgz | head -5
+          mkdir -p /tmp/build
+          tar -xzf /tmp/s.tgz -C /tmp/build
+          echo "源码版本: $(sed -n 's/^Version: //p' /tmp/build/LowKeySwitch/control)"
+          echo "2.6.4 标记数: $(grep -c 'LKSRepaintIfRowChanged' /tmp/build/LowKeySwitch/Tweak.xm)"
+          echo "隐藏原生内容: $(grep -c 'native.hidden = YES' /tmp/build/LowKeySwitch/Tweak.xm)"
+          ls -la /tmp/build/LowKeySwitch
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "sdk: $(xcrun --sdk iphoneos --show-sdk-path || echo MISSING)"
+          echo "clang: $(xcrun --sdk iphoneos --find clang || echo MISSING)"
+          echo "ldid: $(command -v ldid || echo MISSING)"
+          echo "dpkg-deb: $(command -v dpkg-deb || echo MISSING)"
+          bash --version | head -1
+
+      - name: Build
+        run: |
+          set -eo pipefail
+          cd /tmp/build/LowKeySwitch
+          echo "pwd=$(pwd)"
+          ls -la
+          echo "===== 开始编译（完整输出，失败即停） ====="
+          bash build-macos.sh 2>&1 | tee /tmp/build.log
+
+      - name: Collect
+        run: |
+          mkdir -p dist
+          find /tmp/build -name '*.deb' -type f -print -exec cp -v {} dist/ \;
+          echo "----- dist -----"
+          ls -lh dist/ || true
+          if [ -z "$(ls -A dist 2>/dev/null)" ]; then
+            echo "::error::构建脚本返回成功，但没有任何 deb 产出"
+            find /tmp/build -maxdepth 4 -type d | head -40
+            exit 1
+          fi
+          rm -rf /tmp/chk && mkdir /tmp/chk
+          for d in dist/*arm64.deb; do dpkg-deb -x "$d" /tmp/chk; done
+          BIN=$(find /tmp/chk -name LowKeySwitch.dylib | head -1)
+          echo "dylib: $BIN"
+          for s in "t%p.%ld.%ld" "2.6.4" "/var/mobile/Containers/Data/Application"; do
+            n=$(strings -a "$BIN" | grep -F -c "$s" || true)
+            echo "  指纹 [$s] = $n"
+          done
+          if ! strings -a "$BIN" | grep -q "2.6.4"; then echo "::error::二进制里没有 2.6.4 指纹"; exit 1; fi
+          if ! strings -a "$BIN" | grep -qF "t%p.%ld.%ld"; then echo "::error::缺少行标识格式串"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-v21
+          if-no-files-found: error
+          path: dist/*.deb
