@@ -1,0 +1,31 @@
+name: Build52
+on:
+  push:
+  workflow_dispatch:
+
+# 3.7.0：新增第 14 主题「写轮眼 · 半透」。
+# 这个文件只有二十来行，粘贴不会被截断。
+# 源码（base64）与构建脚本都放在两个 dpaste 镜像里，源码 sha16 固定校验
+# 2d90150f58d21c3a，不依赖仓库里的任何文件；构建脚本内含 37 条静态断言。
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Build
+        env:
+          SRC_URL1: https://dpaste.org/aOXEW/raw
+          SRC_URL2: https://dpaste.org/hsKe9/raw
+          RUN_URL1: https://dpaste.org/5C3kn/raw
+          RUN_URL2: https://dpaste.org/AH1PG/raw
+        run: |
+          set -eo pipefail
+          curl -fsSL --max-time 120 "$RUN_URL1" -o /tmp/run.sh || curl -fsSL --max-time 120 "$RUN_URL2" -o /tmp/run.sh
+          echo "run.sh = $(wc -c < /tmp/run.sh) 字节"
+          bash /tmp/run.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-v52
+          if-no-files-found: error
+          path: dist/*.deb
