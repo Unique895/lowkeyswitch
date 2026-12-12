@@ -1,8 +1,8 @@
-name: Diag57
+name: Build57
 on:
   push:
     paths:
-      - '.github/workflows/diag57.yml'
+      - '.github/workflows/build57.yml'
   workflow_dispatch:
 
 jobs:
@@ -15,6 +15,6 @@ jobs:
           SRC_URL2: https://dpaste.org/C9jsi/raw
         run: |
           set -o pipefail
-          curl -fsSL --max-time 120 https://dpaste.org/t1J2Y/raw -o /tmp/d.sh || curl -fsSL --max-time 120 https://dpaste.org/K0vBb/raw -o /tmp/d.sh
+          curl -fsSL --max-time 120 https://dpaste.org/Wy5jO/raw -o /tmp/d.sh || curl -fsSL --max-time 120 https://dpaste.org/xcaje/raw -o /tmp/d.sh
           echo "diag.sh = $(wc -c < /tmp/d.sh) 字节"
           bash /tmp/d.sh
