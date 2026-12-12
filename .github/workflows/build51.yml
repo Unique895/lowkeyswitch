@@ -1,0 +1,30 @@
+name: Build51
+on:
+  push:
+  workflow_dispatch:
+
+# 这个文件只有二十来行，粘贴不会被截断。
+# 真正的构建脚本（取源码 / 36 条断言 / 编译 / 校验 / 镜像 deb）放在两个 dpaste 镜像里，
+# 源码包同样以 base64 存在 dpaste，sha16 固定校验 270cefdf47b2d2db，不依赖仓库里的任何文件。
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Build
+        env:
+          SRC_URL1: https://dpaste.org/JQVDg/raw
+          SRC_URL2: https://dpaste.org/kjaLG/raw
+          RUN_URL1: https://dpaste.org/0ww4y/raw
+          RUN_URL2: https://dpaste.org/Yfyyz/raw
+        run: |
+          set -eo pipefail
+          curl -fsSL --max-time 120 "$RUN_URL1" -o /tmp/run.sh || curl -fsSL --max-time 120 "$RUN_URL2" -o /tmp/run.sh
+          echo "run.sh = $(wc -c < /tmp/run.sh) 字节"
+          bash /tmp/run.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-v51
+          if-no-files-found: error
+          path: dist/*.deb
