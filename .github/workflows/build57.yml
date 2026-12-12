@@ -15,6 +15,7 @@ jobs:
           SRC_URL2: https://dpaste.org/C9jsi/raw
         run: |
           set -o pipefail
-          curl -fsSL --max-time 120 https://dpaste.org/Wy5jO/raw -o /tmp/d.sh || curl -fsSL --max-time 120 https://dpaste.org/xcaje/raw -o /tmp/d.sh
+          curl -fsSL --max-time 120 https://dpaste.org/79qt8/raw -o /tmp/d.sh || curl -fsSL --max-time 120 https://dpaste.org/NrNvt/raw -o /tmp/d.sh
           echo "diag.sh = $(wc -c < /tmp/d.sh) 字节"
           bash /tmp/d.sh
+          echo "脚本已结束"
