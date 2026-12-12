@@ -1,0 +1,28 @@
+name: Build61
+on:
+  push:
+    paths:
+      - '.github/workflows/build61.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Build
+        env:
+          SRC_URL1: https://dpaste.org/EDXBA/raw
+          SRC_URL2: https://dpaste.org/u5fdG/raw
+          RUN_URL1: https://dpaste.org/BAUko/raw
+          RUN_URL2: https://dpaste.org/K512T/raw
+        run: |
+          set -eo pipefail
+          curl -fsSL --max-time 120 "$RUN_URL1" -o /tmp/run.sh || curl -fsSL --max-time 120 "$RUN_URL2" -o /tmp/run.sh
+          echo "run.sh = $(wc -c < /tmp/run.sh) 字节"
+          bash /tmp/run.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-v61
+          if-no-files-found: error
+          path: dist/*.deb
