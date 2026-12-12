@@ -1,0 +1,65 @@
+name: Build50
+on:
+  push:
+  workflow_dispatch:
+
+# 这一版不把源码 base64 塞进 yml：文件只有几十行，怎么粘贴都不会被截断。
+# 前提：仓库根目录放一个 LKS-3.6.3-src.tgz（108 KB 的源码包，二进制上传不受粘贴限制）。
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Unpack
+        run: |
+          set -eo pipefail
+          T=$(ls *.tgz 2>/dev/null | head -1)
+          [ -n "$T" ] || { echo "::error::仓库根目录缺少源码包 LKS-3.6.3-src.tgz"; exit 1; }
+          echo "源码包 $T  sha16=$(shasum -a 256 "$T" | cut -c1-16)  (期望 270cefdf47b2d2db)"
+          rm -rf /tmp/build && mkdir -p /tmp/build
+          tar -xzf "$T" -C /tmp/build
+          S=/tmp/build/LowKeySwitch
+          echo "版本: $(sed -n 's/^Version: //p' $S/control)"
+          echo "主题数: $(grep -c '^    { .ident = LKSTheme' $S/LKSThemeRenderer.m)"
+          grep '^Version: ' $S/control | grep -q '3\.6\.3' || { echo "::error::版本号不是 3.6.3"; exit 1; }
+
+      - name: Toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          echo "sdk: $(xcrun --sdk iphoneos --show-sdk-path || echo MISSING)"
+          echo "ldid: $(command -v ldid || echo MISSING)"
+          echo "dpkg-deb: $(command -v dpkg-deb || echo MISSING)"
+
+      - name: Build
+        run: |
+          set -eo pipefail
+          cd /tmp/build/LowKeySwitch
+          bash build-macos.sh
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp -v packages/*.deb "$GITHUB_WORKSPACE/dist/"
+
+      - name: Verify
+        run: |
+          set -eo pipefail
+          cd "$GITHUB_WORKSPACE"
+          ls -lh dist/
+          R=$(ls dist/*-无根.deb 2>/dev/null | head -1)
+          [ -n "$R" ] || { echo "::error::没有无根包（低调全局开关<版本>-无根.deb）"; exit 1; }
+          rm -rf /tmp/chk && mkdir /tmp/chk
+          dpkg-deb -x "$R" /tmp/chk
+          BIN=$(find /tmp/chk -name 'LowKeySwitch.dylib' -type f | head -1)
+          [ -n "$BIN" ] || { echo "::error::包里没有 LowKeySwitch.dylib"; exit 1; }
+          echo "dylib = $(wc -c < "$BIN" | tr -d ' ') 字节"
+          lipo -info "$BIN" || true
+          otool -arch arm64e -hv "$BIN" 2>/dev/null | sed -n '1,6p' || true
+          strings -a "$BIN" | grep -q '3\.6\.3' || { echo "::error::dylib 里没有 3.6.3 指纹"; exit 1; }
+          strings -a "$BIN" | grep -q 'lks\.preview\.' || { echo "::error::dylib 没读分行预览标记"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-v50
+          if-no-files-found: error
+          path: dist/*.deb
