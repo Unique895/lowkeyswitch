@@ -1,0 +1,57 @@
+name: Build49
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Restore source
+        run: |
+          rm -rf /tmp/s.b64 /tmp/build /tmp/s.tgz
+          # 源码以 base64 内嵌在本文件里：不依赖任何外部镜像，clone 下来就能构建。
+          cat > /tmp/s.b64 <<'LKSB64'
+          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
