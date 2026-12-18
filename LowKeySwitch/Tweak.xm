@@ -49,6 +49,7 @@
 #import <mach-o/dyld.h>
 #include <dlfcn.h>
 #import "LKSThemeRenderer.h"
+#import "LKSThemeFX.h"
 #import "LKSPrefs.h"
 
 #pragma mark - 诊断日志（1.9.1 改为纯 C 实现）
@@ -452,13 +453,13 @@ static CAMediaTimingFunction *LKSShiftTiming(void) {
 /// 3.8.2：方案 C「果冻拉伸」——全部主题统一用这一套。
 ///
 /// 5.0.0：改成预览页同款的「冲过头再弹回」；经用户多轮反馈仍偏快，
-/// 时长 0.56s → 0.80s → 1.10s → 1.55s，保留同样的过冲与回弹节奏：
-/// 先把球滑到终点之外约 13% 处，再轻轻咬回终点（对应预览页
-/// cubic-bezier(.34,1.7,.5,1)）。打开与关闭共用同一条时长，两边同速。
-static const CFTimeInterval kLKSGlideDuration = 1.55;
+/// 时长 0.56s → 0.80s → 1.10s → 1.55s → 5.1.0 再慢一档到 1.90s，
+/// 并加大过冲与回弹（见 LKSGlideShiftAnimation / LKSGlideJellyAnimation）。
+/// 打开与关闭共用同一条时长，两边同速。
+static const CFTimeInterval kLKSGlideDuration = 1.90;
 
 /// 日蚀沿用同一节奏。
-static const CFTimeInterval kLKSEclipseDuration = 1.55;
+static const CFTimeInterval kLKSEclipseDuration = 1.90;
 
 /// 位移缓动 cubic-bezier(.42, .02, .28, 1)：起步轻、中段顺、收尾柔，
 /// 与预览 HTML 里方案 C 的曲线完全一致。
@@ -471,23 +472,27 @@ static CAMediaTimingFunction *LKSGlideTiming(void) {
     return fn;
 }
 
-/// 5.0.0 回弹位移：三帧关键帧复刻预览页的
-/// cubic-bezier(.34,1.7,.5,1) —— 先滑到终点外 13% 处（过冲），再弹回终点。
-/// 比起基础 ease-in-out 的「滑到位就停」，末尾多出的那一下回弹就是
-/// 用户要的「开关时抖一下」。
+/// 5.0.0 回弹位移：复刻预览页的 cubic-bezier(.34,1.7,.5,1)。
+/// 5.1.0 按用户要求「再慢一点 + 更像 QQ 弹弹」：
+///   · 过冲 13% → 17%（冲过头更明显）；
+///   · 末尾多一记反向小回摆（-3.5%），回弹两下才稳住；
+///   · 配合同步放慢到 1.90s 的 LKSGlideDuration，整段更软更弹。
 static CAKeyframeAnimation *LKSGlideShiftAnimation(CGPoint from, CGPoint to,
                                                    CFTimeInterval duration) {
     CGFloat dx = to.x - from.x;
     CGFloat dy = to.y - from.y;
-    CGPoint over = CGPointMake(to.x + dx * 0.13, to.y + dy * 0.13);
+    CGPoint over = CGPointMake(to.x + dx * 0.17, to.y + dy * 0.17);
+    CGPoint back = CGPointMake(to.x - dx * 0.035, to.y - dy * 0.035);
     CAKeyframeAnimation *shift =
         [CAKeyframeAnimation animationWithKeyPath:@"position"];
     shift.values = @[ [NSValue valueWithCGPoint:from],
                       [NSValue valueWithCGPoint:over],
+                      [NSValue valueWithCGPoint:back],
                       [NSValue valueWithCGPoint:to] ];
-    shift.keyTimes = @[ @0.0, @0.58, @1.0 ];
+    shift.keyTimes = @[ @0.0, @0.52, @0.78, @1.0 ];
     shift.timingFunctions = @[
-        [CAMediaTimingFunction functionWithControlPoints:0.20 :0.72 :0.30 :1.0],
+        [CAMediaTimingFunction functionWithControlPoints:0.18 :0.72 :0.30 :1.0],
+        [CAMediaTimingFunction functionWithControlPoints:0.42 :0.0 :0.58 :1.0],
         [CAMediaTimingFunction functionWithControlPoints:0.42 :0.0 :0.58 :1.0]
     ];
     shift.duration = duration;
@@ -495,19 +500,21 @@ static CAKeyframeAnimation *LKSGlideShiftAnimation(CGPoint from, CGPoint to,
     return shift;
 }
 
-/// 5.0.0：回弹时那一下轻微的「压扁再回弹」形变。
-/// 4.0.0 的 1.20/0.88 大幅果冻会把球体拉成椭圆，预览页里并没有这种形变，
-/// 现在收敛到 1.06/0.97 的轻微呼吸，只为让回弹更有弹性。
+/// 5.0.0：回弹时那一下「压扁再回弹」形变。
+/// 5.1.0 加大为 QQ 弹弹的果冻：先横向拉长 / 纵向压扁（1.12 / 0.90），
+/// 再反向鼓回（0.955 / 1.045），最后小幅余震（1.03 / 0.985）才收住。
+/// 全程与位移回弹同一条时长，弹性集中在 52%~80% 那两记摆动的瞬间。
 static CAKeyframeAnimation *LKSGlideJellyAnimation(CFTimeInterval duration) {
     CAKeyframeAnimation *jelly =
         [CAKeyframeAnimation animationWithKeyPath:@"transform"];
     jelly.values = @[
         [NSValue valueWithCATransform3D:CATransform3DIdentity],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.06, 0.97, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.985, 1.015, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.12, 0.90, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.955, 1.045, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.03, 0.985, 1.0)],
         [NSValue valueWithCATransform3D:CATransform3DIdentity]
     ];
-    jelly.keyTimes = @[ @0.0, @0.40, @0.72, @1.0 ];
+    jelly.keyTimes = @[ @0.0, @0.32, @0.58, @0.80, @1.0 ];
     jelly.duration = duration;
     jelly.timingFunction = LKSGlideTiming();
     return jelly;
@@ -1293,6 +1300,43 @@ static void LKSUpdateMidAutumnMoon(CALayer *knob, LKSTheme theme, CGFloat side,
 ///
 /// 几何按「轨道高 31pt」写死，h 变了整体等比缩放（s = h/31）。
 /// 轨道以球心为中心 —— 球滑到哪，环就跟到哪，这是「球在轨道里」的前提。
+/// 5.1.0：三主题（日月星辰 / 鲸鱼 / 星海鲸歌）新造型的精灵动效容器。
+///
+/// 复用 overlay 的第 4 层（lks.orbit）作为「场景精灵容器」：
+///   · 位置在 day 之上、knob 之下 —— 鲸鱼/水波/星河会从球背后穿过；
+///   · 容器自己 masksToBounds + 胶囊圆角，保证精灵不会溢出胶囊外面；
+///   · 真正干活的是 LKSFX（贴图精灵 + CAKeyframeAnimation），这里只负责
+///     把容器几何摆好、按当前主题/状态重建；
+///   · ghost 结束后有 hold 秒的延迟起播，让常驻循环刚好接上浮层的入场。
+static CFTimeInterval gLKSFXHoldUntil = 0.0;
+
+static void LKSUpdateThemeFX(CALayer *fx, LKSTheme theme, BOOL on,
+                             CGFloat w, CGFloat h, CFTimeInterval delay, BOOL rtl) {
+    if (!fx) return;
+    if (!LKSFXThemeUsesAssets(theme)) {
+        // 其它主题：摘掉三主题精灵层，把容器恢复给星轨漫游 / 隐藏
+        if (fx.sublayers.count) LKSFXClear(fx);
+        fx.masksToBounds = NO;
+        fx.cornerRadius = 0.0;
+        return;
+    }
+    // 从别的主题切过来时，这一层里可能还留着星轨漫游的 lks.orbitSpin；
+    // 把不属于 lksfx. 的旧子层清掉，免得父层重新显示后把旧轨道叠在场景上。
+    for (CALayer *l in fx.sublayers.copy) {
+        if (!(l.name.length && [l.name hasPrefix:@"lksfx."])) [l removeFromSuperlayer];
+    }
+    [fx removeAnimationForKey:@"lks.orbitIn"];
+    [fx removeAnimationForKey:@"lks.orbitPop"];
+    fx.hidden = NO;
+    fx.opacity = 1.0f;
+    fx.bounds = CGRectMake(0, 0, w, h);
+    fx.anchorPoint = CGPointMake(0.5, 0.5);
+    fx.position = CGPointMake(w / 2.0, h / 2.0);
+    fx.masksToBounds = YES;
+    fx.cornerRadius = h / 2.0;
+    LKSFXInstallIdle(fx, theme, on, w, h, delay, rtl);
+}
+
 static void LKSUpdateOrbit(CALayer *orbit, CGFloat h, CGFloat endX,
                            LKSTheme theme, BOOL on, BOOL light, BOOL justOpened) {
     if (!orbit) return;
@@ -1523,7 +1567,8 @@ static CALayer *LKSCreateOverlay(void) {
     orbit.hidden = YES;
     orbit.actions = @{ @"contents": NSNull.null, @"bounds": NSNull.null,
                        @"position": NSNull.null, @"opacity": NSNull.null,
-                       @"hidden": NSNull.null };
+                       @"hidden": NSNull.null, @"cornerRadius": NSNull.null,
+                       @"masksToBounds": NSNull.null, @"transform": NSNull.null };
     [overlay addSublayer:orbit];
 
     CALayer *knob = [CALayer layer];
@@ -1586,53 +1631,16 @@ static void LKSUpdateSharinganTomoe(CALayer *knob, LKSTheme theme, CGFloat side,
 }
 
 
-/// 日月星辰动态层：打开时日光环绕光点旋转，关闭时星光闪烁。
+/// 日月星辰动态层（旧版：手绘光环 + 小星叠加在球上）。
+/// 5.1.0：日月星辰改用新造型的贴图精灵方案（LKSThemeFX：星河光带 1→2→3、
+/// 飞鸟 1→2→3、星点闪烁、月牙浮动…全部由精灵层承担），这颗旧叠加层
+/// 只保留「摘干净」的职责 —— 否则旧装饰会叠在新太阳/新月牙上。
 static void LKSUpdateCelestialEffects(CALayer *knob, LKSTheme theme, CGFloat side,
                                       BOOL haveTexture, BOOL on) {
-    CAShapeLayer *effect = nil;
-    for (CALayer *l in knob.sublayers) {
-        if ([l.name isEqualToString:@"lks.celestial"]) { effect = (CAShapeLayer *)l; break; }
-    }
-    if (theme != LKSThemeCelestial || !haveTexture) {
-        if ([effect isKindOfClass:CAShapeLayer.class]) [effect removeFromSuperlayer];
-        return;
-    }
-    if (![effect isKindOfClass:CAShapeLayer.class]) {
-        if (effect) [effect removeFromSuperlayer];
-        effect = [CAShapeLayer layer];
-        effect.name = @"lks.celestial";
-        [knob addSublayer:effect];
-    }
-    CAShapeLayer *shape = (CAShapeLayer *)effect;
-    shape.frame = CGRectMake(0, 0, side, side);
-    CGAffineTransform transform = CGAffineTransformMakeScale(side / 24.0, side / 24.0);
-    UIBezierPath *source = on ? [LKSThemeRenderer celestialOnEffectsPath]
-                              : [LKSThemeRenderer celestialOffEffectsPath];
-    UIBezierPath *path = [source copy];
-    [path applyTransform:transform];
-    shape.path = path.CGPath;
-    shape.lineWidth = on ? 0.85 * side / 24.0 : 0;
-    shape.lineCap = kCALineCapRound;
-    shape.fillColor = on ? NULL : UIColor.whiteColor.CGColor;
-    shape.strokeColor = on
-        ? [UIColor colorWithRed:1.0 green:0.992 blue:0.941 alpha:0.86].CGColor : NULL;
-    if (on) {
-        [shape removeAnimationForKey:@"lks.twinkle"];
-        if (![shape animationForKey:@"lks.spin"]) {
-            CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation"];
-            spin.fromValue = @0; spin.toValue = @(2.0 * M_PI);
-            spin.duration = 14.0; spin.repeatCount = FLT_MAX; spin.removedOnCompletion = NO;
-            spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-            [shape addAnimation:spin forKey:@"lks.spin"];
-        }
-    } else {
-        [shape removeAnimationForKey:@"lks.spin"];
-        CABasicAnimation *twinkle = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        twinkle.fromValue = @0.38; twinkle.toValue = @1.0;
-        twinkle.duration = 1.8; twinkle.autoreverses = YES;
-        twinkle.repeatCount = FLT_MAX; twinkle.removedOnCompletion = NO;
-        twinkle.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        [shape addAnimation:twinkle forKey:@"lks.twinkle"];
+    (void)theme; (void)side; (void)haveTexture; (void)on;
+    if (!knob.sublayers) return;
+    for (CALayer *l in knob.sublayers.copy) {
+        if ([l.name isEqualToString:@"lks.celestial"]) [l removeFromSuperlayer];
     }
 }
 
@@ -1829,6 +1837,21 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     BOOL haveTexture = (offTrack.CGImage && onTrack.CGImage && knobImg.CGImage);
     if (!haveTexture) return;
 
+    // 清晰条纹：三条白条拆出来单独做图层，切换时按 1→2→3 依次缓缓出现
+    //（打开、关闭都一样）。浮层的轨道底纹换成不带白条的裸轨道；真开关的
+    // 静态纹理依旧带白条（切完浮层摘掉后看到的就是那三张完整的条纹）。
+    BOOL stripeSeq = (theme == LKSThemeStripes);
+    if (stripeSeq) {
+        UIImage *bareOff = [LKSThemeRenderer stripeBareTrackImageForOn:NO  rtl:rtl];
+        UIImage *bareOn  = [LKSThemeRenderer stripeBareTrackImageForOn:YES rtl:rtl];
+        if (bareOff.CGImage && bareOn.CGImage) {
+            offTrack = bareOff;
+            onTrack  = bareOn;
+        } else {
+            stripeSeq = NO;   // 贴图没出来就退回原来的整体淡入，不破坏切换
+        }
+    }
+
     BOOL fromOn = !toOn;
     CGFloat w = bounds.size.width, h = bounds.size.height;
     CGFloat side = h * [LKSThemeRenderer knobScaleForTheme:theme];
@@ -1886,6 +1909,24 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     LKSUpdateSharinganTomoe(knob, theme, side, haveTexture);
     LKSUpdateCelestialEffects(knob, theme, side, haveTexture, fromOn);
 
+    CFTimeInterval glideTmp = (theme == LKSThemeEclipse) ? kLKSEclipseDuration
+                                                          : kLKSGlideDuration;
+    CFTimeInterval fadeTmp = glideTmp * 0.62;
+    gLKSFXHoldUntil = CACurrentMediaTime() + glideTmp + 0.08;
+    if (LKSFXThemeUsesAssets(theme)) {
+        // 5.1.0：三主题新造型的切换演出 —— 旧状态精灵随底色淡出，
+        // 新状态精灵按预览页节奏入场（星河/飞鸟 1→2→3、鲸鱼跃动…）。
+        CALayer *fxBox = subs[3];
+        fxBox.hidden = NO;
+        fxBox.opacity = 1.0f;
+        fxBox.bounds = CGRectMake(0, 0, w, h);
+        fxBox.anchorPoint = CGPointMake(0.5, 0.5);
+        fxBox.position = CGPointMake(w / 2.0, h / 2.0);
+        fxBox.masksToBounds = YES;
+        fxBox.cornerRadius = h / 2.0;
+        LKSFXInstallGhost(fxBox, theme, !toOn, toOn, w, h, fadeTmp, rtl);
+    }
+
     [win.layer addSublayer:ghost];
 
     // 一次滑动 + 果冻形变 + 底色淡入，只播一遍，没有任何看门狗/补播。
@@ -1903,6 +1944,58 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     fade.fillMode = kCAFillModeForwards;
     fade.removedOnCompletion = NO;
     [day addAnimation:fade forKey:@"lks.ghost.fade"];
+
+    // 清晰条纹：三条白条各自一个图层，插在 day 之上、orbit/knob 之下（此时
+    // ghost 层序是 backing/track/day/orbit/knob，依次插到下标 3、4、5）。
+    // 每条在自己的时刻从球背后滑出来：延迟 0.30 / 0.62 / 0.94 秒，各 0.62 秒，
+    // 第一条 → 第二条 → 第三条，最后一条刚好在浮层寿命结束前到位。
+    if (stripeSeq) {
+        CFTimeInterval now = CACurrentMediaTime();
+        // 5.1.0：整段滑动放慢到 1.90s，三条白条跟着顺延：
+        // 0.55 / 0.90 / 1.25 起跑，每条 0.62s，最后一条 1.87s 到位（浮层 1.98s 摘）。
+        const CFTimeInterval barDelay[3] = { 0.55, 0.90, 1.25 };
+        const CFTimeInterval barDur = 0.62;
+        // 开态白条在球左侧向左伸出 → 起步先朝球（右）收 10pt；
+        // 关态白条在球右侧向右伸出 → 起步先朝球（左）收 10pt；
+        // RTL 下轨道整体镜像，起步方向随之取反。
+        CGFloat startShift = (toOn != rtl) ? 10.0 : -10.0;
+        for (NSInteger i = 0; i < 3; i++) {
+            UIImage *barImg = [LKSThemeRenderer stripeBarImageAtIndex:i on:toOn rtl:rtl];
+            if (!barImg.CGImage) continue;
+            CALayer *bar = [CALayer layer];
+            bar.name = [NSString stringWithFormat:@"lks.stripebar.%ld", (long)i];
+            bar.frame = CGRectMake(0, 0, w, h);
+            bar.contentsScale = scale;
+            bar.contentsGravity = kCAGravityResize;
+            bar.contents = (__bridge id)barImg.CGImage;
+            bar.opacity = 1.0f;   // model 值：动画结束后（或浮层被摘）保持可见
+            bar.actions = @{ @"contents": NSNull.null, @"bounds": NSNull.null,
+                             @"position": NSNull.null, @"opacity": NSNull.null };
+            [ghost insertSublayer:bar atIndex:3 + (unsigned)i];
+
+            CFTimeInterval begin = now + barDelay[i];
+            CABasicAnimation *fadeIn = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            fadeIn.fromValue = @0.0f;
+            fadeIn.toValue   = @1.0f;
+            fadeIn.beginTime = begin;
+            fadeIn.duration  = barDur;
+            fadeIn.fillMode  = kCAFillModeBackwards;   // begin 之前保持 0（藏住）
+            fadeIn.timingFunction =
+                [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [bar addAnimation:fadeIn forKey:@"lks.stripebar.fade"];
+
+            CABasicAnimation *slide =
+                [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
+            slide.fromValue = @(startShift);
+            slide.toValue   = @0.0f;
+            slide.beginTime = begin;
+            slide.duration  = barDur;
+            slide.fillMode  = kCAFillModeBackwards;
+            slide.timingFunction =
+                [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            [bar addAnimation:slide forKey:@"lks.stripebar.slide"];
+        }
+    }
     [CATransaction commit];
 
     // 播完即焚：连人带层一起从 window 摘掉，绝不残留、绝不串到别的开关。
@@ -2493,6 +2586,14 @@ static void LKSDrawSwitch(UISwitch *sw) {
     // lks.orbit 容器里（day 之上、knob 之下），轨道才能从球后面穿过去。
     LKSUpdateOrbit(orbit, h, endX, theme, on, neonLight,
                    (prevDayOpacity < 0.5 && on));
+    // 5.1.0：三主题新造型的常驻精灵动效（复刻预览页里水/鲸鱼/星河/飞鸟的循环）。
+    // 如果此刻浮层正在播（刚点下去），常驻循环延后到浮层结束再起播 —— 无缝衔接。
+    {
+        CFTimeInterval nowFX = CACurrentMediaTime();
+        CFTimeInterval holdFX = (gLKSFXHoldUntil > nowFX) ? (gLKSFXHoldUntil - nowFX) : 0.0;
+        if (holdFX > 2.4) holdFX = 0.0;
+        LKSUpdateThemeFX(orbit, theme, on, w, h, holdFX, rtl);
+    }
     overlay.opacity = enabled ? 1.0f : 0.85f;
     // iOS 16 的 UISwitch 会在自己的 layer 里放内部视图层，个别界面
     // （时钟的闹钟编辑页就是）会把这些层插到最上面。zPosition 是同层
@@ -2573,6 +2674,11 @@ static void LKSStripLoopAnimations(CALayer *layer) {
     };
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         [layer removeAnimationForKey:keys[i]];
+    }
+    // 5.1.0：三主题新造型的精灵循环动画统一以 lksfx. 开头，一并摘掉，
+    // 否则 pop 转场所做的整页快照会带着鲸鱼/水波/星星的半帧残影。
+    for (NSString *k in layer.animationKeys.copy) {
+        if ([k hasPrefix:@"lksfx."]) [layer removeAnimationForKey:k];
     }
     for (CALayer *sub in layer.sublayers.copy) LKSStripLoopAnimations(sub);
 }
