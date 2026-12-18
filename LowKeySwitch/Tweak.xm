@@ -336,7 +336,7 @@ static const char *LKSArchName(void) {
 /// 版本号直接编进日志：以后拿到一份日志就能确定装的是哪一版，
 /// 不用再靠「有没有某条日志」去反推（2.6.2 起）。
 static const char *LKSVersionName(void) {
-    return "3.9.7";
+    return "3.9.8";
 }
 
 #pragma mark - 防逆向（2.6.0）
@@ -545,7 +545,7 @@ static void LKSEnsurePrefs(void) {
     // 诊断刚开启写一条头，标明版本与架构，确认日志来自哪台设备/切片。
     if (newDiag && !sDiagLoggedHeader) {
         sDiagLoggedHeader = YES;
-        LKSDiag("=== diag on v3.9.7 arch=%s ===", LKSArchName());
+        LKSDiag("=== diag on v3.9.8 arch=%s ===", LKSArchName());
     }
 
     gLKSEnabled = enabled;
@@ -741,6 +741,20 @@ static NSString *LKSRowKeyOf(UISwitch *sw) {
 ///   · 若该行此刻显示的恰好已经是目标状态（实例对调导致），强制从
 ///     对端补播，慢滑仍然出现在被点的那一行上。
 static const CFTimeInterval kLKSUserEventTTL = 0.45;
+
+// 3.9.8 稳健版：彻底关闭 0.95s 慢滑 / force 补播 / 看门狗。
+//
+// 时钟 App 一点开关就 reload 整表，把 UISwitch 实例在行间成对对调：
+// 1.0↔1.1、1.2↔1.4 …。任何挂在实例 layer 上的位移插值（lks.shift）都会
+// 跟着实例被搬到邻行；补播再用会漂移的行签名去找目标行，必然找错，
+// 于是「点一个、另一个跟着滑 / 回弹」。四版都没能根除，症结就在这里：
+// 只要动画挂在会被复用的实例上、又要靠猜行身份去补播，就永远有联动。
+//
+// 稳健版不再试图猜行：慢滑整段关闭，每次绘制都瞬时落到当前正确状态，
+// 屏幕上每一帧都是真实值，联动的物理基础不存在。只保留按下瞬间那一下
+// 短促压扁反馈（LKSPlayPressPulse，只在昼夜琉璃主题、不涉及位移、不跨行）。
+static const BOOL kLKSSmoothSlideEnabled = NO;
+
 static CFTimeInterval gLKSGestureTick = 0;
 static NSArray *gLKSGestureRow = nil;   // @[ cell 行键 或 @"", 屏幕纵坐标, 宿主cell(nonretained) ]
 static BOOL gLKSGestureFromOn = NO;
@@ -848,6 +862,7 @@ static void LKSMarkGestureFromValueChanged(UISwitch *sw) {
 /// 这一次绘制能否播滑动动画：行一致 + 目标值一致 + 未过期 + 未播过。
 /// 只读判断；真正播完动画后置 gLKSGestureDone。
 static BOOL LKSGestureAllows(UISwitch *sw, BOOL on) {
+    if (!kLKSSmoothSlideEnabled) return NO;   // 3.9.8 稳健版：不授予慢滑动画
     if (!gLKSGestureRow) return NO;
     if (CACurrentMediaTime() - gLKSGestureTick >= kLKSUserEventTTL) {
         LKSClearGesture();
@@ -919,6 +934,7 @@ static const CFTimeInterval kLKSValueMismatchGrace = 0.18;
 ///     这时必须摘动画，否则动画会跟着它跑到邻行 = 邻行联动。
 /// 所以判定一律改用本函数，不再让会漂移的行签名决定动画的生死。
 static BOOL LKSAnimOwnerFaithful(UISwitch *sw) {
+    if (!kLKSSmoothSlideEnabled) return NO;   // 3.9.8 稳健版：无动画，谈不上忠实 owner
     if (!gLKSAnimActive || gLKSAnimOwner != sw) return NO;
     // 3.9.7：把「离屏」也纳入同一个宽限期。
     //
@@ -987,6 +1003,7 @@ static UISwitch *LKSVisibleSwitchAtRow(NSArray *sig) {
 /// 找不到（那一行暂时空着）就等下一拍；那一行的值已经不对了（业务改回）
 /// 就收工。成功接手时 LKSDrawSwitch / LKSStartGlideWatch 会把 owner 换成新实例。
 static BOOL LKSRehandoffGlide(void) {
+    if (!kLKSSmoothSlideEnabled) return NO;   // 3.9.8 稳健版：不补播
     if (!gLKSAnimActive || !gLKSAnimRowSig) return NO;
     UISwitch *cur = LKSVisibleSwitchAtRow(gLKSAnimRowSig);
     if (!cur) return NO;
@@ -1040,6 +1057,7 @@ static void LKSGlideWatchTick(void) {
 /// 已经等于目标值 —— 就在这一行的实例上强制补播一次（从对端出发），
 /// 补过即收手，绝不再播第二次。
 static void LKSReplayPendingGesture(void) {
+    if (!kLKSSmoothSlideEnabled) return;      // 3.9.8 稳健版：不补播
     if (!NSThread.isMainThread || !gLKSGestureRow || gLKSGestureDone) return;
     if (CACurrentMediaTime() - gLKSGestureTick >= kLKSUserEventTTL) {
         LKSClearGesture();
@@ -1869,7 +1887,8 @@ static void LKSDrawSwitch(UISwitch *sw) {
     // 3.8.7：实例对调后的补播请求（看门狗发起）。只认「正占据被点那一行」
     // 且目标值吻合的那一颗，用一次即清。
     BOOL forcedByHandoff = NO;
-    if (!userTouched && gLKSForceReplaySig && gLKSForceReplayTo == on &&
+    if (kLKSSmoothSlideEnabled && !userTouched && gLKSForceReplaySig &&
+        gLKSForceReplayTo == on &&
         LKSRowSignatureMatches(gLKSForceReplaySig, sw)) {
         gLKSForceReplaySig = nil;
         userTouched = YES;
