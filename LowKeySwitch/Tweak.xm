@@ -31,7 +31,6 @@
 
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
-#import <notify.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <dispatch/dispatch.h>
 #import <string.h>
@@ -69,70 +68,6 @@
 /// 「装的是哪一版、dylib 有没有被注入」的唯一硬证据，一个进程启动
 /// 只写一次，代价可以忽略。其余 trace / skip / draw / reuse 全部静音。
 static const BOOL kLKSQuietMode = YES;
-
-#pragma mark - 3.9.3 诊断报告
-//
-//  用户从设置页打开「诊断报告」后，每个进程把开关动画的关键时序写进
-//  一份独立日志（LowKeySwitch-diag.log），用来定位「打开无动画 / 值被
-//  改回」这类问题。诊断默认关闭，零写盘；关闭开关时删除日志文件。
-//  沙盒 App（时钟）写不进 /var/mobile/Library/Logs，退回自己容器里，
-//  由 SpringBoard 的 harvest 合并到主诊断文件（复用现有汇总通道）。
-//
-//  诊断位通过 notify state 的 bit16 跨进程传递（见 LKSPrefs.m），
-//  沙盒 App 读不到别人的偏好，这条通道是唯一可靠来源。
-static BOOL gLKSDiagnostic = NO;
-static BOOL sDiagLoggedHeader = NO;
-
-/// 诊断日志：诊断开才写。带单调时钟秒数、进程名，便于按时序排事件。
-/// 只用 libc，主队列/任意阶段调用都安全（与 LKSLog 同样的约束）。
-static void LKSDiag(const char *fmt, ...) {
-    if (!gLKSDiagnostic) return;
-    char body[600];
-    va_list ap;
-    va_start(ap, fmt);
-    int n = vsnprintf(body, sizeof(body), fmt, ap);
-    va_end(ap);
-    if (n <= 0) return;
-    if (n > (int)sizeof(body)) n = (int)sizeof(body);
-
-    char line[680];
-    CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
-    int m = snprintf(line, sizeof(line), "[%.3f %s] %.*s\n",
-                     now, getprogname() ?: "?", n, body);
-    if (m <= 0) return;
-    size_t len = (size_t)m;
-    if (len > sizeof(line) - 1) len = sizeof(line) - 1;
-
-    const char *primary = "/var/mobile/Library/Logs/LowKeySwitch-diag.log";
-    int fd = open(primary, O_WRONLY | O_CREAT | O_APPEND, 0644);
-    if (fd < 0) {
-        const char *home = getenv("HOME");
-        if (home && home[0]) {
-            char p[512];
-            int k = snprintf(p, sizeof(p), "%s/Documents/LowKeySwitch-diag.log", home);
-            if (k > 0 && k < (int)sizeof(p)) {
-                fd = open(p, O_WRONLY | O_CREAT | O_APPEND, 0644);
-            }
-        }
-    }
-    if (fd >= 0) {
-        ssize_t ignored = write(fd, line, len);
-        (void)ignored;
-        close(fd);
-    }
-}
-
-/// 删除本进程能触及的诊断日志文件（关闭诊断开关时调用）。
-/// 主日志在全局目录；沙盒进程删自己容器那份。
-static void LKSDeleteDiagLog(void) {
-    unlink("/var/mobile/Library/Logs/LowKeySwitch-diag.log");
-    const char *home = getenv("HOME");
-    if (home && home[0]) {
-        char p[512];
-        int k = snprintf(p, sizeof(p), "%s/Documents/LowKeySwitch-diag.log", home);
-        if (k > 0 && k < (int)sizeof(p)) unlink(p);
-    }
-}
 
 /// 只有在主队列回调里才允许用 CoreFoundation 落盘（见 LKSLog 里的说明）。
 static BOOL gLKSAllowPrefsSink = NO;
@@ -272,9 +207,8 @@ static void LKSAppendLogFile(const char *src) {
 /// 的日志收上来合并进主日志。于是「只装一次插件、正常用一次闹钟、再回设置页
 /// 切一下主题」，闹钟页的 shift/draw 记录就会自动出现在主日志里。
 static void LKSHarvestSandboxLogs(void) {
-    // 2.6.8 安静版：平时不汇总；3.9.3 诊断开时放行，好把沙盒里的
-    // 时钟页诊断日志收上来（诊断日志是独立文件，不影响普通日志的静音）。
-    if (kLKSQuietMode && !gLKSDiagnostic) return;
+    // 2.6.8 安静版：平时不汇总。
+    if (kLKSQuietMode) return;
     if (strcmp(getprogname(), "SpringBoard") != 0) return;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *root = @"/var/mobile/Containers/Data/Application";
@@ -283,28 +217,16 @@ static void LKSHarvestSandboxLogs(void) {
         NSString *dir = [root stringByAppendingPathComponent:uid];
         NSString *path = [dir stringByAppendingPathComponent:@"Documents/LowKeySwitch.log"];
         LKSAppendLogFile(path.fileSystemRepresentation);
-        // 3.9.3：合并诊断日志到全局 diag 文件。
-        if (gLKSDiagnostic) {
-            NSString *diag = [dir stringByAppendingPathComponent:@"Documents/LowKeySwitch-diag.log"];
-            LKSAppendLogFileTo(diag.fileSystemRepresentation,
-                               "/var/mobile/Library/Logs/LowKeySwitch-diag.log");
-        }
     }
     // 第二通道（少数进程能写这里，跟主日志分开存）
     LKSAppendLogFile("/var/mobile/Documents/LowKeySwitch.log");
-    if (gLKSDiagnostic) {
-        LKSAppendLogFileTo("/var/mobile/Documents/LowKeySwitch-diag.log",
-                           "/var/mobile/Library/Logs/LowKeySwitch-diag.log");
-    }
 }
 
 /// 节流：60 秒最多搬一次，避免切主题时连着几次广播都在遍历容器。
 static void LKSScheduleHarvest(void) {
     static CFTimeInterval last = 0;
     CFTimeInterval now = CACurrentMediaTime();
-    // 3.9.3：诊断期间缩短到 5 秒，保证时钟页的操作日志能及时并入全局报告。
-    CFTimeInterval interval = gLKSDiagnostic ? 5.0 : 60.0;
-    if (now - last < interval) return;
+    if (now - last < 60.0) return;
     last = now;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         LKSHarvestSandboxLogs();
@@ -336,7 +258,7 @@ static const char *LKSArchName(void) {
 /// 版本号直接编进日志：以后拿到一份日志就能确定装的是哪一版，
 /// 不用再靠「有没有某条日志」去反推（2.6.2 起）。
 static const char *LKSVersionName(void) {
-    return "4.0.0";
+    return "5.0.0";
 }
 
 #pragma mark - 防逆向（2.6.0）
@@ -420,42 +342,6 @@ static char kLKSActionKey;       // 已挂 valueChanged target 的标记
 static char kLKSTouchTokenKey;   // 触摸令牌：@[@(时刻), @(目标开关位)]
 static char kLKSOrbitGeometryKey;// 星轨容器上次建 path 时的轨道高
 
-#pragma mark - 1.9.7 进程内阶段上报（写进 notify 状态，诊断页可读）
-//
-//  沙盒 App 的日志文件写不进全局目录，诊断页也读不到别的进程容器，
-//  所以把「本进程走到哪一步」编码成一个整数写进 notifyd 的 state。
-//  notifyd 是系统服务、跨沙盒全局可读，设置面板能逐进程读出来。
-//  阶段码：0=未开始 1=dylib加载(ctor) 2=hook已装 3=读到状态 4=已绘制
-//  高位带上 enabled / theme，诊断页一次就能看出是哪个 App 卡在哪一步。
-
-static void LKSReportStage(int stage, int enabled, NSInteger theme) {
-    // name 里带进程名，诊断页按已知进程名逐个 get_state。
-    static char diagName[256];
-    static int diagToken = -1;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        const char *prog = getprogname() ?: "unknown";
-        snprintf(diagName, sizeof(diagName), "com.lowkeyswitch.diag.%s", prog);
-        notify_register_check(diagName, &diagToken);
-    });
-    if (diagToken < 0) return;
-    // 1.9.10：阶段只升不降。LKSEnsurePrefs() 在 reload 时会再次上报
-    // stage=3，把已经达到的 stage=4（已绘制）覆盖掉，导致诊断页误报
-    // 「读到状态但未绘制」。取历史最高阶段即可让诊断说真话。
-    static int highStage = 0;
-    if (stage < highStage) stage = highStage;
-    if (stage > highStage) highStage = stage;
-    // 低 8 位=阶段，bit8=enabled，bit9..=theme+1。
-    uint64_t state = (uint64_t)(stage & 0xff) |
-                     ((uint64_t)(enabled ? 1 : 0) << 8) |
-                     (((uint64_t)(theme + 1) & 0xffffu) << 16);
-    // 状态没变就不再发 IPC，避免滚动/复用时持续跨进程通信。
-    static uint64_t lastState = ~0ull;
-    if (state == lastState) return;
-    lastState = state;
-    notify_set_state(diagToken, state);
-}
-
 #pragma mark - 全局状态（只在主线程读写）
 
 static BOOL     gLKSEnabled = NO;
@@ -515,45 +401,22 @@ static void LKSEnsurePrefs(void) {
     // 也能读到 —— 这才是「App 里也生效」的关键。
     BOOL publishedEnabled = NO;
     NSInteger publishedTheme = -1;
-    BOOL publishedDiag = NO;
-    BOOL newDiag = NO;
-    if (LKSPrefsCopyPublishedState(&publishedEnabled, &publishedTheme, &publishedDiag)) {
+    if (LKSPrefsCopyPublishedState(&publishedEnabled, &publishedTheme)) {
         enabled = publishedEnabled;
         themeIndex = publishedTheme;
-        // 3.9.3：诊断位以 notify state 为准（沙盒 App 唯一可靠来源）。
-        newDiag = publishedDiag;
         source = "notify";
     } else {
         NSDictionary *snap = LKSPrefsCopySnapshot();
         id enabledValue = snap[@"enabled"];
         id themeValue   = snap[@"theme"];
-        id diagValue    = snap[@"diag"];
-        if (enabledValue || themeValue || diagValue) source = "prefs";
+        if (enabledValue || themeValue) source = "prefs";
         enabled = [enabledValue isKindOfClass:NSNumber.class] ? [enabledValue boolValue] : NO;
         themeIndex = [themeValue isKindOfClass:NSNumber.class] ? [themeValue integerValue] : -1;
-        newDiag = [diagValue isKindOfClass:NSNumber.class] ? [diagValue boolValue] : NO;
-    }
-
-    // 3.9.3：诊断开→关的下降沿删除报告（用户「关闭把报告删掉」）。
-    // 每个进程都会收到广播并各自删自己能触及的那份（全局 + 本容器）。
-    static BOOL sDiagWasOn = NO;
-    if (sDiagWasOn && !newDiag) {
-        LKSDeleteDiagLog();
-    }
-    gLKSDiagnostic = newDiag;
-    sDiagWasOn = newDiag;
-    // 诊断刚开启写一条头，标明版本与架构，确认日志来自哪台设备/切片。
-    if (newDiag && !sDiagLoggedHeader) {
-        sDiagLoggedHeader = YES;
-        LKSDiag("=== diag on v4.0.0 arch=%s ===", LKSArchName());
     }
 
     gLKSEnabled = enabled;
     gLKSTheme = [LKSThemeRenderer isValidTheme:themeIndex]
                     ? (LKSTheme)themeIndex : LKSThemeNone;
-
-    // 3 = 读到了状态（无论 enabled 与否），供诊断页判断。
-    LKSReportStage(3, (int)enabled, (NSInteger)gLKSTheme);
 
     LKS_LOG_ONCE(prefs, "prefs prog=%s arch=%s src=%s enabled=%d theme=%ld",
                  getprogname(), LKSArchName(), source,
@@ -588,13 +451,13 @@ static CAMediaTimingFunction *LKSShiftTiming(void) {
 
 /// 3.8.2：方案 C「果冻拉伸」——全部主题统一用这一套。
 ///
-/// 0.95s 慢滑，滑行中球体沿运动方向轻轻拉长/压扁再回弹，像动画片里的
-/// Q 弹感；取代 3.8.0 那条中段匀速、被用户嫌「机器感太重」的 0.75s 匀滑。
-/// 时长取 0.95s：再短就只剩硬滑，再长会像卡住。
-static const CFTimeInterval kLKSGlideDuration = 0.95;
+/// 5.0.0：时长从 0.95s 收到 0.56s，改成预览页同款的「冲过头再弹回」：
+/// 先把球快速滑到终点之外约 13% 处，再轻轻咬回终点，一眼就是一次干净的
+/// 回弹抖动（对应预览页 cubic-bezier(.34,1.7,.5,1)）。
+static const CFTimeInterval kLKSGlideDuration = 0.56;
 
-/// 日蚀沿用同一个 0.95s 节奏（圆环从月亮滑到太阳的过程要看得清楚）。
-static const CFTimeInterval kLKSEclipseDuration = 0.95;
+/// 日蚀沿用同一节奏。
+static const CFTimeInterval kLKSEclipseDuration = 0.56;
 
 /// 位移缓动 cubic-bezier(.42, .02, .28, 1)：起步轻、中段顺、收尾柔，
 /// 与预览 HTML 里方案 C 的曲线完全一致。
@@ -607,35 +470,43 @@ static CAMediaTimingFunction *LKSGlideTiming(void) {
     return fn;
 }
 
-/// 通用慢滑位移：一条对称 ease-in-out 的 position 动画。
-static CABasicAnimation *LKSGlideShiftAnimation(CGPoint from, CGPoint to,
-                                                CFTimeInterval duration) {
-    CABasicAnimation *shift =
-        [CABasicAnimation animationWithKeyPath:@"position"];
-    shift.fromValue = [NSValue valueWithCGPoint:from];
-    shift.toValue = [NSValue valueWithCGPoint:to];
+/// 5.0.0 回弹位移：三帧关键帧复刻预览页的
+/// cubic-bezier(.34,1.7,.5,1) —— 先滑到终点外 13% 处（过冲），再弹回终点。
+/// 比起基础 ease-in-out 的「滑到位就停」，末尾多出的那一下回弹就是
+/// 用户要的「开关时抖一下」。
+static CAKeyframeAnimation *LKSGlideShiftAnimation(CGPoint from, CGPoint to,
+                                                   CFTimeInterval duration) {
+    CGFloat dx = to.x - from.x;
+    CGFloat dy = to.y - from.y;
+    CGPoint over = CGPointMake(to.x + dx * 0.13, to.y + dy * 0.13);
+    CAKeyframeAnimation *shift =
+        [CAKeyframeAnimation animationWithKeyPath:@"position"];
+    shift.values = @[ [NSValue valueWithCGPoint:from],
+                      [NSValue valueWithCGPoint:over],
+                      [NSValue valueWithCGPoint:to] ];
+    shift.keyTimes = @[ @0.0, @0.58, @1.0 ];
+    shift.timingFunctions = @[
+        [CAMediaTimingFunction functionWithControlPoints:0.20 :0.72 :0.30 :1.0],
+        [CAMediaTimingFunction functionWithControlPoints:0.42 :0.0 :0.58 :1.0]
+    ];
     shift.duration = duration;
-    shift.timingFunction = LKSGlideTiming();
+    shift.calculationMode = kCAAnimationLinear;
     return shift;
 }
 
-/// 3.8.2 方案 C「果冻拉伸」的球体形变。
-///
-/// 关键帧与预览 HTML 的 lksJelly 完全一致：滑行前段横向拉长到 1.20、
-/// 纵向压到 0.88，中段轻轻压回来（0.93 / 1.06），末段再小幅呼吸
-/// （1.04 / 0.98）后归位。transform 与 position 是两条独立 keyPath，
-/// 各管各的：位移负责「慢慢滑过去」，这里负责滑行途中的 Q 弹感。
+/// 5.0.0：回弹时那一下轻微的「压扁再回弹」形变。
+/// 4.0.0 的 1.20/0.88 大幅果冻会把球体拉成椭圆，预览页里并没有这种形变，
+/// 现在收敛到 1.06/0.97 的轻微呼吸，只为让回弹更有弹性。
 static CAKeyframeAnimation *LKSGlideJellyAnimation(CFTimeInterval duration) {
     CAKeyframeAnimation *jelly =
         [CAKeyframeAnimation animationWithKeyPath:@"transform"];
     jelly.values = @[
         [NSValue valueWithCATransform3D:CATransform3DIdentity],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.20, 0.88, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.93, 1.06, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.04, 0.98, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.06, 0.97, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.985, 1.015, 1.0)],
         [NSValue valueWithCATransform3D:CATransform3DIdentity]
     ];
-    jelly.keyTimes = @[ @0.0, @0.26, @0.56, @0.80, @1.0 ];
+    jelly.keyTimes = @[ @0.0, @0.40, @0.72, @1.0 ];
     jelly.duration = duration;
     jelly.timingFunction = LKSGlideTiming();
     return jelly;
@@ -829,8 +700,6 @@ static void LKSClearGesture(void) {
 /// 这时实例还在用户点的那一行上，行身份才是对的。
 static void LKSBeginGesture(UISwitch *sw) {
     if (!NSThread.isMainThread || !sw.window) return;
-    LKSDiag("TOUCH begin row=%s from=%d to=%d",
-            LKSRowKeyOf(sw).UTF8String ?: "?", (int)sw.isOn, (int)!sw.isOn);
     // 3.9.1：按下的一瞬间把上一次遗留的补播请求清掉。连续点不同行时，
     // 若上一行还没消费掉的 gLKSForceReplaySig 还挂着，本次绘制会把别行的
     // 补播误套到新按下的这一颗上。手势判定只应认本次按下的这一行。
@@ -1081,11 +950,8 @@ static void LKSReplayPendingGesture(void) {
     }
     UISwitch *cur = LKSVisibleSwitchAtRow(gLKSGestureRow);
     if (!cur || cur.isOn != gLKSGestureToOn) {
-        LKSDiag("REPLAY skip: cur=%d curOn=%d want=%d",
-                (int)(cur != nil), (int)(cur ? cur.isOn : -1), (int)gLKSGestureToOn);
         return;
     }
-    LKSDiag("REPLAY do row=%s on=%d", LKSRowKeyOf(cur).UTF8String ?: "?", (int)gLKSGestureToOn);
     gLKSForceReplaySig = gLKSGestureRow;
     gLKSForceReplayTo = gLKSGestureToOn;
     gLKSGestureDone = YES;          // 只补一次，防止反复排绘制
@@ -1815,9 +1681,6 @@ static CGFloat LKSGhostEndX(LKSTheme theme, BOOL on, BOOL rtl, CGFloat w, CGFloa
 static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     if (![NSThread isMainThread]) return;
     if (!gLKSEnabled || gLKSInspection) return;
-    // 预览页的开关点击后会切换全局主题并整页重绘，浮层会与那套预览动画打架，
-    // 这里跳过；浮层只服务真实 App 里的开关（时钟闹钟等）。
-    if (LKSPreviewThemeFor(sw) != NSIntegerMin) return;
     UIWindow *win = sw.window;
     if (!win) return;
 
@@ -1825,8 +1688,14 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     if (CGRectIsEmpty(bounds) || bounds.size.height < 8.0 ||
         bounds.size.width < bounds.size.height * 1.2) return;
 
-    LKSTheme theme = [LKSThemeRenderer isValidTheme:(NSInteger)gLKSTheme]
-                         ? gLKSTheme : LKSThemeSharingan;
+    // 5.0.0：设置页每一行带 "lks.preview.<编号>"，浮层要按该行自己的主题画，
+    // 不能因为「这是预览开关」就整段跳过 —— 旧代码在这里直接 return，
+    // 而 4.0.0 又把实例级慢滑关了闭，设置页里的开关因此彻底没有抖动。
+    NSInteger previewTheme = LKSPreviewThemeFor(sw);
+    NSInteger wantedTheme = (previewTheme != NSIntegerMin) ? previewTheme
+                                                           : (NSInteger)gLKSTheme;
+    LKSTheme theme = [LKSThemeRenderer isValidTheme:wantedTheme]
+                         ? (LKSTheme)wantedTheme : LKSThemeSharingan;
     BOOL rtl = (sw.effectiveUserInterfaceLayoutDirection ==
                 UIUserInterfaceLayoutDirectionRightToLeft);
     BOOL enabled = sw.enabled;
@@ -1923,10 +1792,6 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
         CALayer *g = weakGhost;
         if (g) [g removeFromSuperlayer];
     });
-
-    LKSDiag("GHOST glide row=%s on=%d->%d frame=%.0f,%.0f dur=%.2f",
-            LKSRowKeyOf(sw).UTF8String ?: "?", (int)fromOn, (int)toOn,
-            ghost.frame.origin.x, ghost.frame.origin.y, glide);
 }
 
 static void LKSDrawSwitch(UISwitch *sw) {
@@ -2040,11 +1905,6 @@ static void LKSDrawSwitch(UISwitch *sw) {
     BOOL forceReplay = NO;
     if (sameGeometry && prev && prev.unsignedIntegerValue == fingerprint) {
         if (!userTouched) {
-            // 3.9.3：命中外观光短路——诊断时要看到「值没变但被重绘」这一帧。
-            LKSDiag("SHORTCIRCUIT row=%s on=%d fp=%lu animRow=%d",
-                    LKSRowKeyOf(sw).UTF8String ?: "?", (int)on,
-                    (unsigned long)fingerprint,
-                    (int)(objc_getAssociatedObject(sw, &kLKSAnimRowKey) != nil));
             // 外观与几何都没变，短路（滚动时每帧都走这条）。
             // 3.8.6：但这个实例身上若还挂着「上一行」正在播的滑动动画
             // （刚被 reload 搬过来），必须立刻摘掉，否则动画会跟着实例
@@ -2330,13 +2190,6 @@ static void LKSDrawSwitch(UISwitch *sw) {
         fromCenter = CGPointMake(oppX, h / 2.0);
     }
     BOOL willMorph = ((animateShift || replayLostGlide) && haveTexture);
-    // 3.9.3 诊断：把这颗开关这一帧的完整判定状态记下来。定位「打开无动画」
-    // 靠的就是对比用户点击那几帧里 liveShift / willMorph / animateShift 的组合。
-    LKSDiag("DRAW row=%s on=%d touch=%d sameGeo=%d force=%d live=%d settled=%d lost=%d animate=%d willMorph=%d",
-            LKSRowKeyOf(sw).UTF8String ?: "?", (int)on, (int)userTouched,
-            (int)sameGeometry, (int)forceReplay, (int)liveShift,
-            (int)settledByGesture, (int)replayLostGlide, (int)animateShift,
-            (int)willMorph);
 
     knob.bounds = CGRectMake(0, 0, side, side);
     knob.contentsScale = scale;
@@ -2411,8 +2264,6 @@ static void LKSDrawSwitch(UISwitch *sw) {
     // 实例被搬到「不同值」的行时的联动摘除。
     if (liveShift && !animateShift) {
         // 动画正在播的被动重绘：模型层已设为终态，动画继续，什么都不做。
-        LKSDiag("BRANCH KEEP-LIVE row=%s on=%d (动画在播,本次不碰)",
-                LKSRowKeyOf(sw).UTF8String ?: "?", (int)on);
     } else if (willMorph && !CGPointEqualToPoint(fromCenter, knob.position)) {
         CFTimeInterval glide = (theme == LKSThemeEclipse)
                                    ? kLKSEclipseDuration : kLKSGlideDuration;
@@ -2434,14 +2285,8 @@ static void LKSDrawSwitch(UISwitch *sw) {
                     forKey:@"lks.shift"];
         [knob addAnimation:LKSGlideJellyAnimation(glide)
                     forKey:@"lks.glideJelly"];
-        LKSDiag("BRANCH START row=%s on=%d force=%d lost=%d dur=%.2f",
-                LKSRowKeyOf(sw).UTF8String ?: "?", (int)on,
-                (int)forceReplay, (int)replayLostGlide, glide);
     } else {
         // 非用户触发的落位：摘掉残留的位移、按压和弹性动画。
-        LKSDiag("BRANCH STATIC/STRIP row=%s on=%d wasLive=%d morph=%d",
-                LKSRowKeyOf(sw).UTF8String ?: "?", (int)on,
-                (int)liveShift, (int)willMorph);
         // 上一颗球的 lks.shift 还挂在 layer 上时，cell 被复用给另一行，
         // 动画会按旧终点把球拖过去 —— 看上去就像别的开关也被人点了。
         [knob removeAnimationForKey:@"lks.shift"];
@@ -2487,9 +2332,6 @@ static void LKSDrawSwitch(UISwitch *sw) {
     objc_setAssociatedObject(sw, &kLKSAppearanceKey, @(fingerprint),
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     // 2.6.7：不再有任何令牌/身份状态需要收拾，指纹就是全部状态。
-
-    // 4 = 成功绘制了一个主题开关（本进程确实生效了）。
-    LKSReportStage(4, (int)gLKSEnabled, (long)theme);
 }
 
 #pragma mark - 转场保护（3.7.2）
@@ -2624,8 +2466,6 @@ static void LKSActionValueChanged(UISwitch *sw, __unused SEL selector, __unused 
     // 已有未消费记录时绝不覆盖 —— 那一刻实例可能已经被 reload 搬走了，
     // 现在算出来的行身份是错的（会把动画放到邻行上）。
     LKSMarkGestureFromValueChanged(sw);
-    LKSDiag("VALUECHANGED row=%s on=%d gestureDone=%d",
-            LKSRowKeyOf(sw).UTF8String ?: "?", (int)sw.isOn, (int)gLKSGestureDone);
     // 4.0.0：用户亲手翻值 —— 在 window 上播一次独立浮层抖动（脱离实例、零联动、
     // 零连抖）。必须在 LKSScheduleSwitch 之前发：此刻抓到的屏幕坐标/外观才是点击
     // 那一行的真实状态，浮层据此从对端滑入；真开关随后瞬时落到终态被浮层盖住。
@@ -2749,10 +2589,6 @@ static void LKSSetOn(UISwitch *sw, SEL selector, BOOL on) {
         LKSTrace("seton p=%s row=%s %d->%d",
                  getprogname(), LKSRowKeyOf(sw).UTF8String ?: "?",
                  (int)wasOn, (int)on);
-        LKSDiag("SETON row=%s %d->%d animRowMatch=%d gestureTo=%d done=%d",
-                LKSRowKeyOf(sw).UTF8String ?: "?", (int)wasOn, (int)on,
-                (int)LKSRowSignatureMatches(gLKSGestureRow, sw),
-                (int)gLKSGestureToOn, (int)gLKSGestureDone);
     }
     // 2.6.7：无论这次 setOn: 有没有改变值，都再对一次指纹。
     // 值没变但 cell 被复用到另一行时，几何变了，照样要重画。
@@ -2780,9 +2616,6 @@ static void LKSSetOnAnimated(UISwitch *sw, SEL selector, BOOL on, BOOL animated)
         LKSTrace("seton p=%s row=%s %d->%d anim=%d",
                  getprogname(), LKSRowKeyOf(sw).UTF8String ?: "?",
                  (int)wasOn, (int)on, (int)animated);
-        LKSDiag("SETONA row=%s %d->%d animReq=%d gestureTo=%d done=%d",
-                LKSRowKeyOf(sw).UTF8String ?: "?", (int)wasOn, (int)on,
-                (int)animated, (int)gLKSGestureToOn, (int)gLKSGestureDone);
     }
     (void)animated;
     if (gOrigSetOnAnimated) gOrigSetOnAnimated(sw, selector, on, NO);
@@ -2964,9 +2797,6 @@ static void LKSInstallHooks(__unused void *context) {
                   (IMP)LKSCollLayoutSubviews, (IMP *)&gOrigCollLayoutSubviews);
     }
 
-    // 2 = hook 全部装完（含 valueChanged target）。
-    LKSReportStage(2, 0, -1);
-
     LKS_LOG_ONCE(hooked,
                  "hooked prog=%s layout=%p didMove=%p setOn=%p onAnim=%p valueChanged=%s",
                  getprogname(),
@@ -2987,9 +2817,7 @@ static void LKSInstallHooks(__unused void *context) {
 
 static void LKSBootstrapState(__unused void *context) {
     gLKSAllowPrefsSink = YES;
-    // 3.9.3：SpringBoard 也监听偏好广播 —— 诊断开关打开/关闭时靠它刷新
-    // gLKSDiagnostic 并触发 harvest，把沙盒里时钟页的诊断日志并到全局文件。
-    // （LKSPrefsChanged → LKSReloadOnMain → visible==0 → LKSScheduleHarvest）
+    // 监听偏好广播（LKSBootstrapState 分支不装 UISwitch hook，只做状态发布）。
     LKSRegisterDarwinNotify();
     // 2.6.4：开机 45 秒后自动收一次沙盒日志。时钟这类进程写不进
     // /var/mobile/Library/Logs，只能落在自己容器的 Documents 里；以前要用户
@@ -3026,10 +2854,6 @@ static void LKSInit(void) {
     // 1.9.5：每个进程加载时留一行「我进来了」，这是判断 dylib 到底有没有
     // 被 dyld 加载的唯一硬证据。只 open/write 一次，不碰 ObjC / CF。
     LKSLog("load prog=%s arch=%s uid=%d v=%s", prog, LKSArchName(), (int)getuid(), LKSVersionName());
-
-    // 1.9.7：constructor 阶段就上报 stage=1，证明 dylib 真的被 dyld 加载了
-    // （notify_register_check 是纯 C，constructor 里调用安全）。
-    LKSReportStage(1, 0, -1);
 
     // SpringBoard 单独走「只发布状态」的分支，装在它身上的 hook 一律不装。
     if (strcmp(prog, "SpringBoard") == 0) {
