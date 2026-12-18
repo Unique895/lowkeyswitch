@@ -3344,6 +3344,357 @@ static void LKSDrawEclipseKnob(CGContextRef ctx, CGRect circle, BOOL on) {
     // 24pt 画布边缘被切平，只有做在 layer 上才晕得开）。
 }
 
+#pragma mark - 17~20 视频预览四款主题（霓虹流光 / 昼夜模式 / 网络状态 / 昼夜场景）
+
+#if !defined(LKS_REGISTRY_ONLY)
+/// 沿胶囊描边铺一条多色渐变环（霓虹流光、网络状态的彩色描边）。
+/// 做法：把胶囊路径转成描边路径并裁进去，再在整张轨道上拉一条斜向多色渐变，
+/// 这样颜色会沿胶囊边缘自然流转，不需要真做 conic-gradient。
+static void LKSGradientCapsuleRing(CGContextRef ctx, CGRect rect, CGFloat inset,
+                                   CGFloat lineWidth, const unsigned *rgbs,
+                                   NSUInteger count, CGFloat alpha) {
+    CGRect r = CGRectInset(rect, inset, inset);
+    if (CGRectGetHeight(r) <= 1.0 || count == 0) return;
+    UIBezierPath *capsule =
+        [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:CGRectGetHeight(r) / 2.0];
+    CGContextSaveGState(ctx);
+    CGContextAddPath(ctx, capsule.CGPath);
+    CGContextSetLineWidth(ctx, lineWidth);
+    CGContextSetLineJoin(ctx, kCGLineJoinRound);
+    CGContextReplacePathWithStrokedPath(ctx);
+    CGContextClip(ctx);
+
+    NSMutableArray *colors = [NSMutableArray arrayWithCapacity:count];
+    for (NSUInteger i = 0; i < count; i++) {
+        [colors addObject:(__bridge id)LKSColor(rgbs[i], alpha).CGColor];
+    }
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    CGGradientRef gradient =
+        CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, NULL);
+    if (gradient) {
+        CGContextDrawLinearGradient(ctx, gradient,
+            CGPointMake(CGRectGetMinX(rect), CGRectGetMinY(rect)),
+            CGPointMake(CGRectGetMaxX(rect), CGRectGetMaxY(rect)),
+            kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+        CGGradientRelease(gradient);
+    }
+    CGColorSpaceRelease(space);
+    CGContextRestoreGState(ctx);
+}
+
+/// 粗斜体标签（网络状态的 Online / Offline）。rtl 时把被翻转的坐标再翻回来，
+/// 否则文字会变成镜像。
+static void LKSDrawItalicLabel(CGContextRef ctx, NSString *text, CGFloat cx, CGFloat cy,
+                               CGFloat size, UIColor *color, BOOL preferSerif) {
+    UIFont *font = preferSerif ? [UIFont fontWithName:@"TimesNewRomanPS-BoldItalicMT" size:size]
+                               : nil;
+    if (!font) {
+        UIFont *base = [UIFont systemFontOfSize:size weight:UIFontWeightBold];
+        UIFontDescriptorSymbolicTraits traits = (UIFontDescriptorSymbolicTraits)
+            (UIFontDescriptorTraitBold | UIFontDescriptorTraitItalic);
+        UIFontDescriptor *desc = [base.fontDescriptor fontDescriptorWithSymbolicTraits:traits];
+        font = desc ? [UIFont fontWithDescriptor:desc size:size] : base;
+    }
+    NSDictionary *attrs = @{ NSFontAttributeName: font, NSForegroundColorAttributeName: color };
+    CGSize sz = [text sizeWithAttributes:attrs];
+    CGAffineTransform t = CGContextGetCTM(ctx);
+    BOOL mirrored = (t.a < 0);
+    CGContextSaveGState(ctx);
+    if (mirrored) {
+        CGContextTranslateCTM(ctx, kLKSTrackSize.width, 0);
+        CGContextScaleCTM(ctx, -1, 1);
+    }
+    UIGraphicsPushContext(ctx);
+    [text drawAtPoint:CGPointMake(cx - sz.width / 2.0, cy - sz.height / 2.0) withAttributes:attrs];
+    UIGraphicsPopContext();
+    CGContextRestoreGState(ctx);
+}
+
+/// 半透玻璃球（昼夜场景的玻璃旋钮）：径向透明渐变 + 内描边 + 高光点。
+static void LKSDrawGlassBall(CGContextRef ctx, CGRect circle) {
+    CGFloat cx = CGRectGetMidX(circle), cy = CGRectGetMidY(circle);
+    CGFloat R  = CGRectGetWidth(circle) / 2.0;
+    CGFloat lx = cx - R * 0.30, ly = cy - R * 0.44;
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    if (space) {
+        NSArray *colors = @[
+            (__bridge id)LKSColor(0xFFFFFF, 0.92).CGColor,
+            (__bridge id)LKSColor(0xF4F8FD, 0.55).CGColor,
+            (__bridge id)LKSColor(0xDCE6F0, 0.42).CGColor
+        ];
+        CGFloat stops[] = { 0.0, 0.58, 1.0 };
+        CGGradientRef gradient =
+            CGGradientCreateWithColors(space, (__bridge CFArrayRef)colors, stops);
+        if (gradient) {
+            CGContextDrawRadialGradient(ctx, gradient, CGPointMake(lx, ly), 0,
+                                        CGPointMake(lx, ly), R * 1.48,
+                                        kCGGradientDrawsBeforeStartLocation |
+                                        kCGGradientDrawsAfterEndLocation);
+            CGGradientRelease(gradient);
+        }
+        CGColorSpaceRelease(space);
+    }
+    // 玻璃边：贴着球缘的一圈细白线
+    CGContextSetLineWidth(ctx, 0.85);
+    CGContextSetStrokeColorWithColor(ctx, LKSColor(0xFFFFFF, 0.78).CGColor);
+    CGContextStrokeEllipseInRect(ctx, CGRectInset(circle, 0.55, 0.55));
+    // 左上角一点高光
+    LKSGlow(ctx, cx - R * 0.34, cy - R * 0.42, R * 0.55, 0xFFFFFF, 0.55);
+}
+
+#endif  // !LKS_REGISTRY_ONLY
+
+// ── 17 霓虹流光
+static void LKSDrawNeonGlowTrack(CGContextRef ctx, CGRect rect, BOOL on) {
+#if defined(LKS_REGISTRY_ONLY)
+    return;
+#endif
+    LKSVerticalGradient(ctx, rect, 0x17171C, 0x0C0C10);
+    LKSTopSheen(ctx, rect, 0.07);
+    if (!on) return;
+    static const unsigned kRing[] = { 0x37C8FF, 0x7A5CFF, 0xFF5FA2, 0xFF9A3C, 0x37C8FF };
+    // 宽描边低透明度 = 光晕；细描边 = 霓虹灯管本体
+    LKSGradientCapsuleRing(ctx, rect, 1.1, 3.4, kRing, 5, 0.26);
+    LKSGradientCapsuleRing(ctx, rect, 1.1, 1.15, kRing, 5, 0.98);
+}
+
+static void LKSDrawNeonGlowKnob(CGContextRef ctx, CGRect circle, BOOL on) {
+#if defined(LKS_REGISTRY_ONLY)
+    return;
+#endif
+    CGFloat cx = CGRectGetMidX(circle), cy = CGRectGetMidY(circle);
+    CGFloat R  = CGRectGetWidth(circle) / 2.0;
+    // 白色玻璃球：左上受光，右下收灰
+    LKSRadial3(ctx, cx - R * 0.30, cy - R * 0.44, R * 1.45, 0.62,
+               0xFFFFFF, 0xF4F4F6, 0xD8D8DE);
+    CGContextSetLineWidth(ctx, 0.35);
+    CGContextSetStrokeColorWithColor(ctx, LKSColor(0xFFFFFF, 0.55).CGColor);
+    CGContextStrokeEllipseInRect(ctx, CGRectInset(circle, 1.4, 1.4));
+}
+
+// ── 18 昼夜模式
+static void LKSDrawDayNightTrack(CGContextRef ctx, CGRect rect, BOOL on) {
+#if defined(LKS_REGISTRY_ONLY)
+    return;
+#endif
+    if (on) {
+        // 白天：暖白底，顶部一点高光
+        LKSVerticalGradient(ctx, rect, 0xF3F0EA, 0xDCD8D0);
+        LKSTopSheen(ctx, rect, 0.55);
+    } else {
+        // 夜间：深蓝灰底，左下角一点冷蓝环境光
+        LKSVerticalGradient(ctx, rect, 0x31384A, 0x1D2230);
+        LKSGlow(ctx, rect.size.width * 0.26, rect.size.height * 0.78,
+                rect.size.height * 0.80, 0x5AB4FF, 0.28);
+        LKSTopSheen(ctx, rect, 0.10);
+    }
+}
+
+static void LKSDrawDayNightKnob(CGContextRef ctx, CGRect circle, BOOL on) {
+#if defined(LKS_REGISTRY_ONLY)
+    return;
+#endif
+    // 圆角方形按键垫：滑杆上的「推钮」质感，刻意不是圆形。
+    // 主题注册表里 knobOverflow=YES，才不会被 22pt 圆形裁掉四个角。
+    CGRect pad = CGRectMake(1.0, 1.0, 22.0, 22.0);
+    UIBezierPath *path = [UIBezierPath bezierPathWithRoundedRect:pad cornerRadius:5.2];
+    CGContextSaveGState(ctx);
+    [path addClip];
+    if (on) {
+        LKSVerticalGradient(ctx, pad, 0xFFFFFF, 0xECEBE8);
+        LKSGlow(ctx, 16.0, 17.0, 10.5, 0xFFD696, 0.42);
+    } else {
+        LKSVerticalGradient(ctx, pad, 0x3B4356, 0x262C3B);
+        // 底部青色发光条
+        LKSGlow(ctx, 12.0, 18.8, 7.4, 0x5EC8FF, 0.55);
+        CGContextSetFillColorWithColor(ctx, LKSColor(0x5EC8FF, 0.96).CGColor);
+        UIBezierPath *bar = [UIBezierPath bezierPathWithRoundedRect:
+            CGRectMake(4.6, 17.5, 14.8, 1.5) cornerRadius:0.75];
+        CGContextAddPath(ctx, bar.CGPath);
+        CGContextFillPath(ctx);
+    }
+    CGContextRestoreGState(ctx);
+
+    // 顶部内高光
+    CGContextSetLineWidth(ctx, 0.45);
+    CGContextSetStrokeColorWithColor(ctx,
+        on ? LKSColor(0xFFFFFF, 0.90).CGColor : LKSColor(0xFFFFFF, 0.16).CGColor);
+    UIBezierPath *hl = [UIBezierPath bezierPathWithRoundedRect:
+        CGRectInset(pad, 0.5, 0.5) cornerRadius:4.8];
+    CGContextAddPath(ctx, hl.CGPath);
+    CGContextStrokePath(ctx);
+
+    // 图标：关=月牙，开=太阳
+    const CGFloat icx = 12.0, icy = 11.6;
+    if (on) {
+        LKSDot(ctx, icx, icy, 4.0, 0xFFCF5C, 1.0);
+        CGContextSetStrokeColorWithColor(ctx, LKSColor(0xFFCF5C, 1.0).CGColor);
+        CGContextSetLineWidth(ctx, 1.15);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        for (int i = 0; i < 8; i++) {
+            CGFloat a = i * (CGFloat)M_PI / 4.0;
+            CGContextMoveToPoint(ctx, icx + cos(a) * 5.5, icy + sin(a) * 5.5);
+            CGContextAddLineToPoint(ctx, icx + cos(a) * 7.4, icy + sin(a) * 7.4);
+        }
+        CGContextStrokePath(ctx);
+    } else {
+        CGRect moon = CGRectMake(icx - 5.2, icy - 5.2, 10.4, 10.4);
+        CGContextSaveGState(ctx);
+        [[UIBezierPath bezierPathWithOvalInRect:moon] addClip];
+        LKSGlow(ctx, icx, icy, 6.6, 0xF4F6FF, 0.30);
+        CGContextSetFillColorWithColor(ctx, LKSColor(0xF4F6FF, 1.0).CGColor);
+        CGContextAddEllipseInRect(ctx, moon);
+        CGContextAddEllipseInRect(ctx, CGRectMake(icx - 3.6, icy - 7.4, 10.4, 10.4));
+        CGContextEOFillPath(ctx);
+        CGContextRestoreGState(ctx);
+        LKSDot(ctx, 17.6, 6.4, 0.55, 0xFFFFFF, 0.90);
+        LKSDot(ctx, 18.8, 9.8, 0.45, 0xFFFFFF, 0.80);
+        LKSDot(ctx, 16.2, 4.4, 0.38, 0xFFFFFF, 0.80);
+    }
+}
+
+// ── 19 网络状态
+static void LKSDrawNetStatusTrack(CGContextRef ctx, CGRect rect, BOOL on) {
+#if defined(LKS_REGISTRY_ONLY)
+    return;
+#endif
+    LKSVerticalGradient(ctx, rect, 0x141418, 0x08080B);
+    static const unsigned kOffRing[] = { 0xFF2E63, 0xFF5FA2, 0xB45CFF, 0xFF2E63 };
+    static const unsigned kOnRing[]  = { 0x12D6A0, 0x37C8FF, 0x7A5CFF, 0x12D6A0 };
+    const unsigned *ring = on ? kOnRing : kOffRing;
+    LKSGradientCapsuleRing(ctx, rect, 1.1, 2.8, ring, 4, 0.30);
+    LKSGradientCapsuleRing(ctx, rect, 1.1, 1.05, ring, 4, 0.96);
+    // 文本总在球的对侧：关态球在左、字在右；开态球在右、字在左
+    NSString *text = on ? @"Online" : @"Offline";
+    CGFloat cx = on ? 14.8 : 36.2;
+    LKSDrawItalicLabel(ctx, text, cx, 15.8, on ? 6.6 : 6.0,
+                       [UIColor colorWithWhite:1.0 alpha:0.96], YES);
+}
+
+static void LKSDrawNetStatusKnob(CGContextRef ctx, CGRect circle, BOOL on) {
+#if defined(LKS_REGISTRY_ONLY)
+    return;
+#endif
+    CGFloat cx = 12.0, cy = 12.0, R = 11.0;
+    LKSRadial3(ctx, cx - R * 0.32, cy - R * 0.44, R * 1.45, 0.62,
+               0xFFFFFF, 0xE9E9EE, 0xC9C9D2);
+    // 地球经纬线
+    const CGFloat gr = 8.2;
+    CGContextSetStrokeColorWithColor(ctx, LKSColor(0x3B3B44, 0.92).CGColor);
+    CGContextSetLineWidth(ctx, 0.62);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextStrokeEllipseInRect(ctx, CGRectMake(cx - gr, cy - gr, gr * 2, gr * 2));
+    CGContextStrokeEllipseInRect(ctx, CGRectMake(cx - gr * 0.44, cy - gr, gr * 0.88, gr * 2));
+    CGContextStrokeEllipseInRect(ctx, CGRectMake(cx - gr, cy - gr * 0.44, gr * 2, gr * 0.88));
+    CGContextMoveToPoint(ctx, cx - gr, cy);
+    CGContextAddLineToPoint(ctx, cx + gr, cy);
+    CGContextMoveToPoint(ctx, cx, cy - gr);
+    CGContextAddLineToPoint(ctx, cx, cy + gr);
+    CGContextStrokePath(ctx);
+}
+
+// ── 20 昼夜场景
+static void LKSDrawSceneHills(CGContextRef ctx, CGFloat yLeft, CGFloat yCtrl1,
+                              CGFloat yMid, CGFloat yCtrl2, CGFloat yRight,
+                              unsigned rgb) {
+    // 参考稿 viewBox 280 x 150，换算到 51 x 31
+    const CGFloat sx = 51.0 / 280.0, sy = 31.0 / 150.0;
+    UIBezierPath *hills = [UIBezierPath bezierPath];
+    [hills moveToPoint:CGPointMake(0, yLeft * sy)];
+    [hills addQuadCurveToPoint:CGPointMake(140 * sx, yMid * sy)
+                  controlPoint:CGPointMake(70 * sx, yCtrl1 * sy)];
+    [hills addQuadCurveToPoint:CGPointMake(280 * sx, yRight * sy)
+                  controlPoint:CGPointMake(210 * sx, yCtrl2 * sy)];
+    [hills addLineToPoint:CGPointMake(280 * sx, 150 * sy)];
+    [hills addLineToPoint:CGPointMake(0, 150 * sy)];
+    [hills closePath];
+    CGContextSetFillColorWithColor(ctx, LKSColor(rgb, 1.0).CGColor);
+    CGContextAddPath(ctx, hills.CGPath);
+    CGContextFillPath(ctx);
+}
+
+static void LKSDrawSceneHouse(CGContextRef ctx, unsigned wall, unsigned roof,
+                              unsigned window, unsigned door, unsigned trunk,
+                              unsigned leaf) {
+    const CGFloat sx = 51.0 / 280.0, sy = 31.0 / 150.0;
+    // 树
+    CGContextSetFillColorWithColor(ctx, LKSColor(trunk, 1.0).CGColor);
+    CGContextFillRect(ctx, CGRectMake(60 * sx, 96 * sy, 8 * sx, 30 * sy));
+    LKSOval(ctx, CGRectMake((64 - 22) * sx, (88 - 22) * sy, 44 * sx, 44 * sy), leaf, 1.0);
+    LKSOval(ctx, CGRectMake((52 - 15) * sx, (96 - 15) * sy, 30 * sx, 30 * sy), leaf, 1.0);
+    LKSOval(ctx, CGRectMake((78 - 15) * sx, (96 - 15) * sy, 30 * sx, 30 * sy), leaf, 1.0);
+    // 房子
+    CGContextSetFillColorWithColor(ctx, LKSColor(wall, 1.0).CGColor);
+    CGContextFillRect(ctx, CGRectMake(118 * sx, 86 * sy, 46 * sx, 40 * sy));
+    UIBezierPath *roofPath = [UIBezierPath bezierPath];
+    [roofPath moveToPoint:CGPointMake(112 * sx, 88 * sy)];
+    [roofPath addLineToPoint:CGPointMake(141 * sx, 66 * sy)];
+    [roofPath addLineToPoint:CGPointMake(170 * sx, 88 * sy)];
+    [roofPath closePath];
+    CGContextSetFillColorWithColor(ctx, LKSColor(roof, 1.0).CGColor);
+    CGContextAddPath(ctx, roofPath.CGPath);
+    CGContextFillPath(ctx);
+    // 窗与门
+    CGContextSetFillColorWithColor(ctx, LKSColor(window, 1.0).CGColor);
+    CGContextFillRect(ctx, CGRectMake(132 * sx, 98 * sy, 12 * sx, 12 * sy));
+    CGContextSetFillColorWithColor(ctx, LKSColor(door, 1.0).CGColor);
+    CGContextFillRect(ctx, CGRectMake(152 * sx, 98 * sy, 8 * sx, 28 * sy));
+}
+
+static void LKSDrawSceneTrack(CGContextRef ctx, CGRect rect, BOOL on) {
+#if defined(LKS_REGISTRY_ONLY)
+    return;
+#endif
+    const CGFloat sx = 51.0 / 280.0, sy = 31.0 / 150.0;
+    if (!on) {
+        // 夜景：深蓝夜空 + 星星 + 月牙 + 暗色山丘 / 房子 / 树
+        LKSVerticalGradient(ctx, rect, 0x0B1636, 0x24335F);
+        static const CGFloat kStars[7][2] = {
+            { 40, 28 }, { 70, 18 }, { 105, 34 }, { 150, 20 },
+            { 200, 30 }, { 235, 16 }, { 255, 40 }
+        };
+        for (int i = 0; i < 7; i++) {
+            LKSDot(ctx, kStars[i][0] * sx, kStars[i][1] * sy,
+                   0.38, 0xFFFFFF, 0.92);
+        }
+        // 月牙
+        CGRect moon = CGRectMake((222 - 18) * sx, (42 - 18) * sy, 36 * sx, 36 * sy);
+        CGContextSaveGState(ctx);
+        [[UIBezierPath bezierPathWithOvalInRect:moon] addClip];
+        CGContextSetFillColorWithColor(ctx, LKSColor(0xF6F2CF, 1.0).CGColor);
+        CGContextAddEllipseInRect(ctx, moon);
+        CGContextAddEllipseInRect(ctx, CGRectMake((230 - 16) * sx, (36 - 16) * sy,
+                                                  32 * sx, 32 * sy));
+        CGContextEOFillPath(ctx);
+        CGContextRestoreGState(ctx);
+
+        LKSDrawSceneHills(ctx, 118, 100, 116, 128, 112, 0x12233F);
+        LKSDrawSceneHouse(ctx, 0x2B3550, 0x1A2540, 0xFFCF6E, 0x3A2B22,
+                          0x3A2B22, 0x163A2E);
+        // 窗灯光晕
+        LKSGlow(ctx, 138 * sx, 104 * sy, 4.0, 0xFFD97A, 0.40);
+    } else {
+        // 日景：蓝天 + 太阳 + 白云 + 绿丘 / 暖色房子 / 绿树
+        LKSVerticalGradient(ctx, rect, 0x5BB8E8, 0xBFE8F7);
+        LKSDot(ctx, 222 * sx, 40 * sy, 17 * sy, 0xFFE27A, 1.0);
+        LKSOval(ctx, CGRectMake((60 - 26) * sx, (34 - 11) * sy, 52 * sx, 22 * sy), 0xFFFFFF, 0.88);
+        LKSOval(ctx, CGRectMake((80 - 18) * sx, (30 - 9) * sy, 36 * sx, 18 * sy), 0xFFFFFF, 0.90);
+        LKSOval(ctx, CGRectMake((170 - 22) * sx, (26 - 9) * sy, 44 * sx, 18 * sy), 0xFFFFFF, 0.88);
+
+        LKSDrawSceneHills(ctx, 116, 98, 114, 126, 108, 0x7CC45A);
+        LKSDrawSceneHouse(ctx, 0xF6E7CF, 0xE8703A, 0x6FC7E8, 0x8A5A36,
+                          0x6B4A2F, 0x3FA752);
+    }
+}
+
+static void LKSDrawSceneKnob(CGContextRef ctx, CGRect circle, BOOL on) {
+#if defined(LKS_REGISTRY_ONLY)
+    return;
+#endif
+    // 玻璃旋钮：半透，能透出底下的昼夜场景
+    LKSDrawGlassBall(ctx, circle);
+}
+
 #pragma mark - 主题注册表
 //
 //  ── 加主题只改这里 ────────────────────────────────────────────────
@@ -3651,6 +4002,66 @@ static const LKSThemeEntry kLKSThemeTable[] = {
       .hasStroke = NO, .strokeOnRGB = 0xFFFFFF, .strokeOffRGB = 0xFFFFFF,
       .strokeOnAlpha = 0.0, .strokeOffAlpha = 0.0,
       .drawTrack = LKSDrawEclipseTrack, .drawKnob = LKSDrawEclipseKnob },
+
+    // ── 17 霓虹流光
+    //    来自预览视频 01：深黑胶囊，关态只有一点内凹的暗光；开态沿边缘亮起
+    //    一圈蓝→紫→粉→橙的霓虹描边（带一层低透明宽描边当光晕），白玻璃球。
+    { .ident = LKSThemeNeonGlow, .name = "霓虹流光",
+      .summary = "深黑胶囊亮起一圈彩色霓虹流光，白玻璃球轻快滑过",
+      .accentRGB = 0x7A5CFF, .offRGB = 0x0C0C10, .onRGB = 0x17171C,
+      .knobScale = 0.88,
+      .hasShadow = YES, .shadowY = 0.8, .shadowBlur = 1.8,
+      .shadowAlpha = 0.35, .shadowRGB = 0x000000,
+      .baseAlpha = 1.0,
+      .hasStroke = NO, .strokeOnRGB = 0xFFFFFF, .strokeOffRGB = 0xFFFFFF,
+      .strokeOnAlpha = 0.0, .strokeOffAlpha = 0.0,
+      .drawTrack = LKSDrawNeonGlowTrack, .drawKnob = LKSDrawNeonGlowKnob },
+
+    // ── 18 昼夜模式
+    //    来自预览视频 02：关态深蓝灰轨道 + 左下冷蓝环境光，圆角方形推钮里
+    //    是月牙 + 底部青色光条；开态整条转暖白，推钮变白、图标换成太阳。
+    //    推钮是圆角方形，knobOverflow 必须开，否则四角会被 22pt 圆裁掉。
+    { .ident = LKSThemeDayNight, .name = "昼夜模式",
+      .summary = "深蓝夜色与暖白晨光之间切换，月亮图标换成太阳",
+      .accentRGB = 0x5EC8FF, .offRGB = 0x1D2230, .onRGB = 0xDCD8D0,
+      .knobScale = 0.92,
+      .hasShadow = NO, .shadowY = 0.0, .shadowBlur = 0.0,
+      .shadowAlpha = 0.0, .shadowRGB = 0x000000,
+      .baseAlpha = 0.0,
+      .hasStroke = NO, .strokeOnRGB = 0xFFFFFF, .strokeOffRGB = 0xFFFFFF,
+      .strokeOnAlpha = 0.0, .strokeOffAlpha = 0.0,
+      .knobOverflow = YES,
+      .drawTrack = LKSDrawDayNightTrack, .drawKnob = LKSDrawDayNightKnob },
+
+    // ── 19 网络状态
+    //    来自预览视频 03：深黑胶囊 + 彩色描边环 + 白玻璃地球球。
+    //    关态（Offline）红色警示环、球在左、字在右；开态（Online）青绿环、
+    //    球在右、字在左 —— 字与球各占一侧，换态时两者一起换边。
+    { .ident = LKSThemeNetStatus, .name = "网络状态",
+      .summary = "一颗玻璃地球在胶囊里换边，离线红色警示、在线青绿流光",
+      .accentRGB = 0x12D6A0, .offRGB = 0x08080B, .onRGB = 0x141418,
+      .knobScale = 0.90,
+      .hasShadow = YES, .shadowY = 0.7, .shadowBlur = 1.6,
+      .shadowAlpha = 0.40, .shadowRGB = 0x000000,
+      .baseAlpha = 1.0,
+      .hasStroke = NO, .strokeOnRGB = 0xFFFFFF, .strokeOffRGB = 0xFFFFFF,
+      .strokeOnAlpha = 0.0, .strokeOffAlpha = 0.0,
+      .drawTrack = LKSDrawNetStatusTrack, .drawKnob = LKSDrawNetStatusKnob },
+
+    // ── 20 昼夜场景
+    //    来自预览视频 04：整条胶囊本身是一幅小场景 —— 关态深蓝夜空、星点、
+    //    月牙、暗色山丘与小屋；开态蓝天暖阳、白云、绿丘、橙顶小屋。
+    //    旋钮是一颗半透玻璃球，透出底下的场景；baseAlpha 必须为 0。
+    { .ident = LKSThemeScene, .name = "昼夜场景",
+      .summary = "胶囊里装着一整幅夜景，打开后天亮成蓝天绿野",
+      .accentRGB = 0x5BB8E8, .offRGB = 0x0B1636, .onRGB = 0x5BB8E8,
+      .knobScale = 0.92,
+      .hasShadow = NO, .shadowY = 0.0, .shadowBlur = 0.0,
+      .shadowAlpha = 0.0, .shadowRGB = 0x000000,
+      .baseAlpha = 0.0,
+      .hasStroke = NO, .strokeOnRGB = 0xFFFFFF, .strokeOffRGB = 0xFFFFFF,
+      .strokeOnAlpha = 0.0, .strokeOffAlpha = 0.0,
+      .drawTrack = LKSDrawSceneTrack, .drawKnob = LKSDrawSceneKnob },
 };
 
 static const NSUInteger kLKSThemeTableCount =
@@ -3888,6 +4299,21 @@ static UIBezierPath *LKSGlassTomoePath24(void) {
         return on ? @[LKSColor(0x3C332B, 1.0), LKSColor(0x1A1613, 1.0)]
                   : @[LKSColor(0xC9BBAA, 1.0), LKSColor(0x988873, 1.0)];
     }
+    // 17~20：全部是整条竖直渐变底，圆角外露一点系统轨道的蓝/绿就是一圈脏边。
+    if (theme == LKSThemeNeonGlow) {
+        return @[LKSColor(0x17171C, 1.0), LKSColor(0x0C0C10, 1.0)];
+    }
+    if (theme == LKSThemeDayNight) {
+        return on ? @[LKSColor(0xF3F0EA, 1.0), LKSColor(0xDCD8D0, 1.0)]
+                  : @[LKSColor(0x31384A, 1.0), LKSColor(0x1D2230, 1.0)];
+    }
+    if (theme == LKSThemeNetStatus) {
+        return @[LKSColor(0x141418, 1.0), LKSColor(0x08080B, 1.0)];
+    }
+    if (theme == LKSThemeScene) {
+        return on ? @[LKSColor(0x5BB8E8, 1.0), LKSColor(0xBFE8F7, 1.0)]
+                  : @[LKSColor(0x0B1636, 1.0), LKSColor(0x24335F, 1.0)];
+    }
     return nil;
 }
 
@@ -3896,12 +4322,13 @@ static UIBezierPath *LKSGlassTomoePath24(void) {
     // 液态玻璃主题按深浅各缓存一份玻璃壳（霓虹呼吸、流光琥珀）；
     // 星轨漫游的描边也分深浅两档，同样要各存一份。
     // 其余主题不读深浅标志，key 不变。
-    // 基础步长取 8（0..3 留给 on/rtl，bit2 预留），深浅落在 bit3。
+    // 缓存 key 统一按 8 进：低 3 位分别给 on / rtl / 深浅外观。
+    // （旧版普通主题按 4 进、外观主题按 8 进，编号超过 16 后 18*4 会撞上
+    //   9*8；统一成 8 进之后任意编号都不会互相覆盖。）
     BOOL appearanceAware = (theme == LKSThemeNeonBreath ||
                             theme == LKSThemeLiquidAmber ||
                             theme == LKSThemeOrbit);
-    NSUInteger base = appearanceAware ? (theme * 8 + (gLKSNeonLight ? 8 : 0))
-                                      : (theme * 4);
+    NSUInteger base = (NSUInteger)theme * 8 + ((appearanceAware && gLKSNeonLight) ? 4 : 0);
     NSNumber *key = @(base + (on ? 2 : 0) + (rtl ? 1 : 0));
 
     os_unfair_lock_lock(&gLKSCacheLock);
