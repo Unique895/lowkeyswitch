@@ -94,6 +94,13 @@ __attribute__((objc_runtime_name("_lks_R7")))
 /// rtl 为真时左右镜像，让主题装饰跟随从右往左的界面。
 + (nullable UIImage *)trackImageForTheme:(LKSTheme)theme on:(BOOL)on rtl:(BOOL)rtl;
 
+/// 清晰条纹：不含三条白条的裸轨道纹理（切换浮层动画专用，尺寸/坐标同 track）。
++ (nullable UIImage *)stripeBareTrackImageForOn:(BOOL)on rtl:(BOOL)rtl;
+
+/// 清晰条纹：单条白条贴图（index 0/1/2 = 上短 / 中中 / 下长），51 x 31 全幅透明底，
+/// 坐标与轨道纹理逐点对齐；浮层用它在切换时按 1→2→3 依次显形。
++ (nullable UIImage *)stripeBarImageAtIndex:(NSInteger)index on:(BOOL)on rtl:(BOOL)rtl;
+
 /// 滑块纹理，24 x 24 pt，scale 4，透明背景，投影已烘焙进图。
 + (nullable UIImage *)knobImageForTheme:(LKSTheme)theme on:(BOOL)on;
 
