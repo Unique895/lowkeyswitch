@@ -634,6 +634,7 @@ static NSString *LKSRowKeyOf(UISwitch *sw) {
 /// 第二次、第三次绘制拿不到许可，不会再播一遍滑动动画。
 static const CFTimeInterval kLKSUserEventTTL = 0.35;
 static char kLKSUserEventKey;
+static char kLKSLastShiftKey;   // 3.8.5：最近一次播放滑动动画的时刻
 
 static void LKSClearUserValueChanged(UISwitch *sw) {
     if (objc_getAssociatedObject(sw, &kLKSUserEventKey)) {
@@ -654,6 +655,14 @@ static BOOL LKSHasRecentUserValueChanged(UISwitch *sw) {
     if (![rec isKindOfClass:NSArray.class] || rec.count != 2) return NO;
     CFTimeInterval dt = CACurrentMediaTime() - [rec[0] doubleValue];
     return (dt >= 0.0 && dt < kLKSUserEventTTL);
+}
+
+/// 3.8.5：许可是否仍然有效且目标正好是 on（不消费）。
+static BOOL LKSUserValuePendingFor(UISwitch *sw, BOOL on) {
+    NSArray *rec = objc_getAssociatedObject(sw, &kLKSUserEventKey);
+    if (![rec isKindOfClass:NSArray.class] || rec.count != 2) return NO;
+    CFTimeInterval dt = CACurrentMediaTime() - [rec[0] doubleValue];
+    return (dt >= 0.0 && dt < kLKSUserEventTTL) && ([rec[1] boolValue] == on);
 }
 
 /// 一次性消费：本次要绘制的状态必须恰好是用户切到的那个值。
@@ -1392,13 +1401,17 @@ static void LKSDrawSwitch(UISwitch *sw) {
     fingerprint = fingerprint * 131u + (NSUInteger)lround(bounds.size.height * 100.0);
     fingerprint = fingerprint * 131u + (NSUInteger)lround(scale * 100.0);
 
+    // 3.8.5：指纹一致时若没有匹配许可，直接短路并清掉残留许可（3.8.4）。
+    // 但若此刻确实挂着一张匹配的许可 —— 画面已被前面某次同步绘制无动画
+    // 落位（例如 UIKit 先 setOn: 后发 valueChanged），就强制重走一遍绘制，
+    // 并从另一端补播过渡：既保住 0.95s 慢滑观感，也不让许可滞留到别的行。
+    BOOL forceReplay = NO;
     if (sameGeometry && prev && prev.unsignedIntegerValue == fingerprint) {
-        // 3.8.4：画面已经是最新状态（典型场景：App 的 valueChanged 处理先
-        // reload，把新值同步落位了），这张许可是等不到「旧状态 → 新状态」
-        // 那次绘制了。立刻作废，否则它会滞留 0.35s，等实例被复用到别的
-        // 行时被误消费 —— 又一次「点一个、另一个跟着动」。
-        LKSClearUserValueChanged(sw);
-        return;   // 外观与几何都没变，短路（滚动时每帧都走这条）
+        if (!LKSUserValuePendingFor(sw, on)) {
+            LKSClearUserValueChanged(sw);
+            return;   // 外观与几何都没变，短路（滚动时每帧都走这条）
+        }
+        forceReplay = YES;
     }
     // 只有真的要画了才去算行号：LKSRowKeyOf 要遍历父视图并格式化字符串，
     // 放进每帧都走的热路径纯属浪费（它现在只服务于日志）。
@@ -1598,7 +1611,8 @@ static void LKSDrawSwitch(UISwitch *sw) {
                getprogname(), rowKey.UTF8String ?: "?", (int)on);
         // 底色交叉淡入：day 是开态整张纹理，把它从 0 淡到 1 就等于做了
         // 一次颜色过渡，比直接换图柔和得多。显式动画不受 disableActions 影响。
-        CGFloat fromOpacity = day.opacity;
+        // 3.8.5：补播时 model 已是终态，起始透明度按对端状态取。
+        CGFloat fromOpacity = forceReplay ? (on ? 0.0f : 1.0f) : day.opacity;
         day.opacity = on ? 1.0f : 0.0f;
         CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
         fade.fromValue = @(fromOpacity);
@@ -1641,6 +1655,19 @@ static void LKSDrawSwitch(UISwitch *sw) {
 
     // 换图之前先记住球原来停在哪，位移关键帧要从那儿起步。
     CGPoint fromCenter = knob.position;
+    if (forceReplay) {
+        // 3.8.5：画面已经落到终点，补播时把起点摆回另一端，
+        // 各主题的端点规则与上面的 endX 计算保持一致。
+        CGFloat oppX;
+        if (theme == LKSThemeOrbit) {
+            CGFloat s = h / 31.0;
+            CGFloat cx = (on ? 12.9 : 36.6) * s;
+            oppX = rtl ? (w - cx) : cx;
+        } else {
+            oppX = (on != rtl) ? (h / 2.0) : (w - h / 2.0);
+        }
+        fromCenter = CGPointMake(oppX, h / 2.0);
+    }
     BOOL willMorph = (animateShift && haveTexture);
 
     knob.bounds = CGRectMake(0, 0, side, side);
@@ -1711,6 +1738,10 @@ static void LKSDrawSwitch(UISwitch *sw) {
     if (willMorph && !CGPointEqualToPoint(fromCenter, knob.position)) {
         CFTimeInterval glide = (theme == LKSThemeEclipse)
                                    ? kLKSEclipseDuration : kLKSGlideDuration;
+        // 3.8.5：记下这个实例刚刚播过滑动动画的时刻，valueChanged 紧跟
+        // setOn: 到达时据此跳过一次，避免重复补播。
+        objc_setAssociatedObject(sw, &kLKSLastShiftKey, @(CACurrentMediaTime()),
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         // 按压脉冲（昼夜琉璃）也挂在 transform 上，先摘掉免得和果冻抢占同一条 keyPath。
         [knob removeAnimationForKey:@"lks.press"];
         [knob addAnimation:LKSGlideShiftAnimation(fromCenter, knob.position, glide)
@@ -1881,30 +1912,26 @@ static void LKSScheduleSwitch(UISwitch *sw) {
     inDraw = NO;
 }
 
-/// 3.8.3：setOn: 期间不立刻画，等同一轮里的 valueChanged 先把用户交互
-/// 时间戳落下再画。否则顺序一旦是「setOn: → 立刻同步落位 → 才发
-/// valueChanged」，时间戳永远晚一步，指纹已一致、动画也播不出来。
-/// 程序式 setOn:（reload / 复用 / 代码改值）不发 valueChanged，下一帧
-/// 照常直接落位，行为与原来一致；layoutSubviews 仍会同步修正尺寸。
-static void LKSScheduleSwitchAfterUserEvent(UISwitch *sw) {
-    if (!NSThread.isMainThread) return;
-    if (!sw.window) return;
-    static char kPendingKey;
-    if (objc_getAssociatedObject(sw, &kPendingKey)) return;
-    objc_setAssociatedObject(sw, &kPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    __weak UISwitch *weakSw = sw;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UISwitch *s = weakSw;
-        if (!s) return;
-        objc_setAssociatedObject(s, &kPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-        LKSScheduleSwitch(s);
-    });
-}
+/// 3.8.5：删除 3.8.3 引入的「setOn: 后延到下一轮再画」。
+///
+/// 当初加它是为了等 valueChanged 的用户时间戳先落下；但这个延迟本身
+/// 制造了新的连动：时钟这类列表点一下会 reload，cell 被复用到相邻行时
+/// 新行先带着上一行的旧画面（旧 on 的 overlay）上屏，要等下一轮主队列
+/// 才被重画成正确状态 —— 用户看到的就是「点一个，旁边那个跟着闪一下」。
+/// 现在动画许可由 beginTracking（实例级）提前写入，setOn: 恢复 2.6.7 的
+/// 同步绘制：屏幕上每一帧都只能是当前值，不存在“画面和值对不上”的窗口。
 
 #pragma mark - valueChanged target（用户在开关上点一下也会触发重绘）
 
 static void LKSActionValueChanged(UISwitch *sw, __unused SEL selector, __unused id sender) {
     if (!NSThread.isMainThread || !sw.window) return;
+    // 3.8.5：setOn: 已恢复同步绘制；若这次点击的动画刚刚由 setOn: 那一帧
+    // 播完（beginTracking 提前写的许可已被消费），valueChanged 再打许可
+    // 会触发补播把动画重来一遍 —— 直接跳过。
+    NSNumber *lastShift = objc_getAssociatedObject(sw, &kLKSLastShiftKey);
+    if (lastShift && (CACurrentMediaTime() - lastShift.doubleValue) < 0.40) {
+        return;
+    }
     // 3.8.4：真实用户交互最可靠的信号，也是唯一的动画许可来源。
     // 打标绑定「这个实例 + 它此刻的值」，下面的同步绘制取用即焚。
     LKSMarkUserValueChanged(sw);
@@ -1935,15 +1962,34 @@ static SEL gLKSValueChangedSelector;
 
 /// UIControl 收到手指按下的入口。
 ///
-/// 3.8.4：这里只做转发，不再写任何全局令牌 —— 动画许可统一由
-/// valueChanged（真实用户切换时才会发、且直接打在点击的那个实例上）
-/// 写入实例级关联对象，见 LKSMarkUserValueChanged / LKSConsumeUserValueChanged。
+/// 3.8.5：按下的一瞬间就给「这个实例」写动画许可（目标位 = 取反）。
+/// setOn: 已恢复同步绘制，UIKit 在触摸里先调 setOn: 再发 valueChanged；
+/// 若等到 valueChanged 才打许可，setOn: 那次同步绘制就只能无动画落位。
+/// 许可挂在实例关联对象上，别的开关、以及之后被复用到别的行的同一实例
+/// 都拿不到跨实例的许可（一次性消费，见 LKSConsumeUserValueChanged）。
 static BOOL LKSBeginTracking(UIControl *control, SEL selector, UITouch *touch, UIEvent *event) {
-    return gOrigBeginTracking ? gOrigBeginTracking(control, selector, touch, event) : NO;
+    BOOL result = gOrigBeginTracking ? gOrigBeginTracking(control, selector, touch, event) : NO;
+    if (NSThread.isMainThread && [control isKindOfClass:[UISwitch class]]) {
+        UISwitch *sw = (UISwitch *)control;
+        objc_setAssociatedObject(sw, &kLKSUserEventKey,
+                                 @[ @(CACurrentMediaTime()), @(!sw.isOn) ],
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    return result;
 }
 
+/// 松手时如果最终值没有翻到许可目标（拖走取消、或触摸没产生切换），
+/// 立刻作废许可，避免它残留 0.35s 被后续复用/布局误消费。
 static void LKSEndTracking(UIControl *control, SEL selector, UITouch *touch, UIEvent *event) {
     if (gOrigEndTracking) gOrigEndTracking(control, selector, touch, event);
+    if (NSThread.isMainThread && [control isKindOfClass:[UISwitch class]]) {
+        UISwitch *sw = (UISwitch *)control;
+        NSArray *rec = objc_getAssociatedObject(sw, &kLKSUserEventKey);
+        if ([rec isKindOfClass:NSArray.class] && rec.count == 2 &&
+            ([rec[1] boolValue] != sw.isOn)) {
+            LKSClearUserValueChanged(sw);
+        }
+    }
 }
 
 static void LKSLayoutSubviews(UISwitch *sw, SEL selector) {
@@ -2000,8 +2046,9 @@ static void LKSSetOn(UISwitch *sw, SEL selector, BOOL on) {
     if (NSThread.isMainThread) LKSDropStaleUserEvent(sw, on);
     // 2.6.7：无论这次 setOn: 有没有改变值，都再对一次指纹。
     // 值没变但 cell 被复用到另一行时，几何变了，照样要重画。
-    // 3.8.3：延到下一轮再画，等 valueChanged 的用户时间戳先落下。
-    LKSScheduleSwitchAfterUserEvent(sw);
+    // 3.8.5：恢复同步绘制 —— 延迟一帧会让复用中的 cell 先以旧画面示人，
+    // 就是「点一个、旁边闪一下」。许可已由 beginTracking 实例级写好。
+    LKSScheduleSwitch(sw);
 }
 
 static void LKSSetOnAnimated(UISwitch *sw, SEL selector, BOOL on, BOOL animated) {
@@ -2027,8 +2074,8 @@ static void LKSSetOnAnimated(UISwitch *sw, SEL selector, BOOL on, BOOL animated)
     if (gOrigSetOnAnimated) gOrigSetOnAnimated(sw, selector, on, NO);
     // 3.8.4：同 LKSSetOn，程序式配置与残留许可目标不符时立即作废。
     if (NSThread.isMainThread) LKSDropStaleUserEvent(sw, on);
-    // 3.8.3：同上，等 valueChanged 先给这一实例打上用户交互时间戳。
-    LKSScheduleSwitchAfterUserEvent(sw);
+    // 3.8.5：同 LKSSetOn，恢复同步绘制。
+    LKSScheduleSwitch(sw);
 }
 
 /// 2.6.7 血泪教训：私有通道 -[UISwitch setOn:animated:notifyingVisualElement:]
