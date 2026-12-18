@@ -451,14 +451,14 @@ static CAMediaTimingFunction *LKSShiftTiming(void) {
 
 /// 3.8.2：方案 C「果冻拉伸」——全部主题统一用这一套。
 ///
-/// 5.0.0：时长从 0.95s 收到 0.56s，改成预览页同款的「冲过头再弹回」；
-/// 5.0.0 修订：0.56s 实测偏快，放慢到 0.80s，仍保留同样的过冲与回弹节奏：
+/// 5.0.0：改成预览页同款的「冲过头再弹回」；经用户两次反馈仍偏快，
+/// 时长先 0.56s → 0.80s → 1.10s，保留同样的过冲与回弹节奏：
 /// 先把球滑到终点之外约 13% 处，再轻轻咬回终点（对应预览页
 /// cubic-bezier(.34,1.7,.5,1)）。
-static const CFTimeInterval kLKSGlideDuration = 0.80;
+static const CFTimeInterval kLKSGlideDuration = 1.10;
 
 /// 日蚀沿用同一节奏。
-static const CFTimeInterval kLKSEclipseDuration = 0.80;
+static const CFTimeInterval kLKSEclipseDuration = 1.10;
 
 /// 位移缓动 cubic-bezier(.42, .02, .28, 1)：起步轻、中段顺、收尾柔，
 /// 与预览 HTML 里方案 C 的曲线完全一致。
@@ -1799,15 +1799,36 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     // 浮层就被跟着搬到邻行上去了 —— 点一个、另一个跟着动，联动又回来了。
     // 现在改为跟随包裹它的 UIScrollView 的 contentOffset 变化：列表滚动时
     // 浮层随内容一起走，实例被 reload 搬走、复用都影响不到它。
-    UIScrollView *scroll = nil;
+    // 找到列表容器：设置页每一行都是可定位的（preview 行有唯一
+    // accessibilityIdentifier，全局开关行有固定 tag）。每 16ms 重新按
+    // 「行身份」在 table.visibleCells 里找这一行当前的开关，取其屏幕坐标。
+    // 这样跟着行/列表滚动走，但完全不碰原来那个 UISwitch 实例 —— 宿主
+    // reload 把实例搬到别的行时也搬不走浮层，不会联动。
+    UITableView *table = nil;
     UIView *ancestor = sw.superview;
     while (ancestor) {
-        if ([ancestor isKindOfClass:[UIScrollView class]]) {
-            scroll = (UIScrollView *)ancestor;
+        if ([ancestor isKindOfClass:[UITableView class]]) {
+            table = (UITableView *)ancestor;
             break;
         }
         ancestor = ancestor.superview;
     }
+    // 真实 App（时钟等）没有行标识：退回「跟随滚动容器的 contentOffset」。
+    UIScrollView *scroll = nil;
+    if (!table) {
+        ancestor = sw.superview;
+        while (ancestor) {
+            if ([ancestor isKindOfClass:[UIScrollView class]]) {
+                scroll = (UIScrollView *)ancestor;   // 取最外层的滚动视图
+            }
+            ancestor = ancestor.superview;
+        }
+    }
+    NSString *rowIdent = sw.accessibilityIdentifier;
+    NSInteger rowTag = sw.tag;
+    BOOL rowByTag = (rowTag == 0x4C4B53);
+    BOOL rowTrackable = (rowIdent.length > 0 || rowByTag);
+    __weak UITableView *weakTable = table;
     __weak UIScrollView *weakScroll = scroll;
     CGPoint startOffset = scroll ? scroll.contentOffset : CGPointZero;
     CGRect startFrame = ghost.frame;
@@ -1826,24 +1847,53 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
                               (uint64_t)(16 * NSEC_PER_MSEC), 2 * NSEC_PER_MSEC);
     dispatch_source_set_event_handler(follow, ^{
         CALayer *g = weakGhost;
-        UIScrollView *sc = weakScroll;
         if (!g || !g.superlayer ||
             CACurrentMediaTime() - ghostStart > ghostLife) {
             if (g && g.superlayer) [g removeFromSuperlayer];
             dispatch_source_cancel(follow);
             return;
         }
-        // 所在页面已经弹走（滚动容器离屏）就不必再留浮层。
-        if (sc && !sc.window) {
-            if (g.superlayer) [g removeFromSuperlayer];
-            dispatch_source_cancel(follow);
-            return;
-        }
         CGRect want = startFrame;
-        if (sc) {
-            CGPoint off = sc.contentOffset;
-            want.origin.x -= (off.x - startOffset.x);
-            want.origin.y -= (off.y - startOffset.y);
+        if (table && rowTrackable) {
+            UITableView *tv = weakTable;
+            if (!tv || !tv.window) {
+                if (g.superlayer) [g removeFromSuperlayer];
+                dispatch_source_cancel(follow);
+                return;
+            }
+            UISwitch *cur = nil;
+            for (UITableViewCell *cell in tv.visibleCells) {
+                UIView *av = cell.accessoryView;
+                if (![av isKindOfClass:[UISwitch class]]) continue;
+                UISwitch *cand = (UISwitch *)av;
+                if (rowIdent.length > 0) {
+                    if ([cand.accessibilityIdentifier isEqualToString:rowIdent]) {
+                        cur = cand; break;
+                    }
+                } else {
+                    if (cand.tag == rowTag) { cur = cand; break; }
+                }
+            }
+            if (!cur || !cur.window) {
+                // 这一行已经滚出屏幕（或已被别的行完全替代），浮层没有
+                // 可依附的位置，提前收工，绝不压到别的行上。
+                if (g.superlayer) [g removeFromSuperlayer];
+                dispatch_source_cancel(follow);
+                return;
+            }
+            want = [cur convertRect:cur.bounds toView:cur.window];
+        } else {
+            UIScrollView *sc = weakScroll;
+            if (sc && !sc.window) {
+                if (g.superlayer) [g removeFromSuperlayer];
+                dispatch_source_cancel(follow);
+                return;
+            }
+            if (sc) {
+                CGPoint off = sc.contentOffset;
+                want.origin.x -= (off.x - startOffset.x);
+                want.origin.y -= (off.y - startOffset.y);
+            }
         }
         if (!CGRectEqualToRect(g.frame, want)) {
             [CATransaction begin];
