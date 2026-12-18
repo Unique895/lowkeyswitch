@@ -623,64 +623,119 @@ static NSString *LKSRowKeyOf(UISwitch *sw) {
     return nil;
 }
 
-/// 3.8.4：实例级、一次性、绑定目标状态的「用户切换许可」。
+/// 3.8.6：动画许可改为「行级手势记录」，不再挂在 UISwitch 实例上。
 ///
-/// 只在真实用户交互时打在「被点的那个 UISwitch 实例」上，记录
-/// @[ 时刻, @(目标开关位) ]。绘制时由 LKSConsumeUserValueChanged 取用：
-///   · 过期作废；
-///   · 目标位与本次要画的状态不一致 → 作废（说明实例已被复用/程序改值）；
-///   · 匹配则返回 YES 并立刻删除。
-/// 「取用即焚」保证同一实例在 0.35s 内被 reload 搬家后重画时，
-/// 第二次、第三次绘制拿不到许可，不会再播一遍滑动动画。
-static const CFTimeInterval kLKSUserEventTTL = 0.35;
-static char kLKSUserEventKey;
-static char kLKSLastShiftKey;   // 3.8.5：最近一次播放滑动动画的时刻
+/// 3.8.5 把许可写在被点的那个实例的关联对象里，真机上仍然「点 2 号、
+/// 1 号跟着滑」。原因是时钟这类列表点一下开关就会 reload 整表，两个
+/// 相邻行的 UISwitch 实例会整颗对调（实测：点第 2 行后，原第 1 行的
+/// 实例被拿去显示第 2 行，原第 2 行的实例被拿去显示第 1 行）。
+/// 于是带着许可的实例跑到第 1 行，按第 1 行的 ON 重画时仍被当成
+/// 「用户刚点过」，在第 1 行播了一次 OFF→ON 的慢滑；真正被点的第 2 行
+/// 由另一颗实例（恰好也显示 ON）瞬间落位 —— 这就是 1↔2 连动。
+///
+/// 现在许可只认「按下那一刻，这个开关所在的屏幕行」：
+///   · beginTracking（任何 reload 之前）记下该行身份、原值、目标值；
+///   · 绘制时拿「这颗开关此刻所在的行」去比对，一致且目标值吻合才放行；
+///   · 放行一次（播完即 done）或过期即作废；
+///   · 若该行此刻显示的恰好已经是目标状态（实例对调导致），强制从
+///     对端补播，慢滑仍然出现在被点的那一行上。
+static const CFTimeInterval kLKSUserEventTTL = 0.45;
+static CFTimeInterval gLKSGestureTick = 0;
+static NSArray *gLKSGestureRow = nil;   // @[ cell 行键 或 @"", 屏幕纵坐标 ]
+static BOOL gLKSGestureFromOn = NO;
+static BOOL gLKSGestureToOn = NO;
+static BOOL gLKSGestureDone = NO;
+static char kLKSAnimRowKey;     // 这个实例上正在播的滑动动画属于哪一行
 
-static void LKSClearUserValueChanged(UISwitch *sw) {
-    if (objc_getAssociatedObject(sw, &kLKSUserEventKey)) {
-        objc_setAssociatedObject(sw, &kLKSUserEventKey, nil,
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+/// 开关此刻在屏幕上的「行」签名：@[ cell 行键, window 纵坐标 ]。
+/// 行键（indexPath）在 reload 前后最可靠；整张表重建、行键拿不到时，
+/// 退而比对纵坐标 —— 同一行两次绘制位置一致（容差 12pt），被搬到
+/// 别行的实例纵坐标差一整行（约 200pt），绝不会误判。
+static NSArray *LKSRowSignatureOf(UISwitch *sw) {
+    NSString *key = LKSRowKeyOf(sw);
+    CGFloat midY = -1;
+    if (sw.window) {
+        midY = CGRectGetMidY([sw convertRect:sw.bounds toView:sw.window]);
     }
+    return @[ key ?: @"", @(midY) ];
 }
 
-static void LKSMarkUserValueChanged(UISwitch *sw) {
-    objc_setAssociatedObject(sw, &kLKSUserEventKey,
-                             @[ @(CACurrentMediaTime()), @(sw.isOn) ],
+static BOOL LKSRowSignatureMatches(NSArray *sig, UISwitch *sw) {
+    if (![sig isKindOfClass:NSArray.class] || sig.count != 2) return NO;
+    NSString *oldKey = sig[0];
+    NSString *key = LKSRowKeyOf(sw);
+    if (oldKey.length > 0 && key.length > 0) {
+        return [oldKey isEqualToString:key];
+    }
+    CGFloat oldY = [sig[1] doubleValue];
+    if (oldY < 0 || !sw.window) return NO;
+    CGFloat midY = CGRectGetMidY([sw convertRect:sw.bounds toView:sw.window]);
+    return fabs(midY - oldY) < 12.0;
+}
+
+static void LKSClearGesture(void) {
+    gLKSGestureRow = nil;
+    gLKSGestureTick = 0;
+    gLKSGestureDone = NO;
+}
+
+/// 按下的一瞬间记一笔。必须在任何 valueChanged / reload 之前调用，
+/// 这时实例还在用户点的那一行上，行身份才是对的。
+static void LKSBeginGesture(UISwitch *sw) {
+    if (!NSThread.isMainThread || !sw.window) return;
+    gLKSGestureTick = CACurrentMediaTime();
+    gLKSGestureRow = LKSRowSignatureOf(sw);
+    gLKSGestureFromOn = sw.isOn;
+    gLKSGestureToOn = !sw.isOn;
+    gLKSGestureDone = NO;
+}
+
+/// valueChanged 兜底：若按下时没记到（或记的已被消费/过期）才补一笔。
+/// 已有未消费记录时绝不覆盖 —— 那一刻实例可能已经被 reload 搬走了，
+/// 现在算出来的行身份是错的。
+static void LKSMarkGestureFromValueChanged(UISwitch *sw) {
+    if (!NSThread.isMainThread || !sw.window) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (gLKSGestureRow && (now - gLKSGestureTick) < kLKSUserEventTTL) {
+        if (gLKSGestureDone || gLKSGestureToOn == sw.isOn) return;
+    }
+    gLKSGestureTick = now;
+    gLKSGestureRow = LKSRowSignatureOf(sw);
+    gLKSGestureFromOn = !sw.isOn;
+    gLKSGestureToOn = sw.isOn;
+    gLKSGestureDone = NO;
+}
+
+/// 这一次绘制能否播滑动动画：行一致 + 目标值一致 + 未过期 + 未播过。
+/// 只读判断；真正播完动画后置 gLKSGestureDone。
+static BOOL LKSGestureAllows(UISwitch *sw, BOOL on) {
+    if (!gLKSGestureRow) return NO;
+    if (CACurrentMediaTime() - gLKSGestureTick >= kLKSUserEventTTL) {
+        LKSClearGesture();
+        return NO;
+    }
+    if (gLKSGestureDone || gLKSGestureToOn != on) return NO;
+    return LKSRowSignatureMatches(gLKSGestureRow, sw);
+}
+
+/// 3.8.6：从实例上摘掉正在播的滑动动画。这个实例被 reload 搬到另一行时，
+/// 挂在 layer 上的动画会跟着走，必须立刻抹掉，否则新行会看到球还在滑。
+static void LKSStripShiftAnimations(UISwitch *sw) {
+    CALayer *overlay = objc_getAssociatedObject(sw, &kLKSOverlayKey);
+    NSArray<CALayer *> *subs = overlay.sublayers;
+    if (!overlay || subs.count != 5) return;
+    CALayer *day = subs[2];
+    CALayer *knob = subs[4];
+    [knob removeAnimationForKey:@"lks.shift"];
+    [knob removeAnimationForKey:@"lks.glideJelly"];
+    [knob removeAnimationForKey:@"lks.press"];
+    [knob removeAnimationForKey:@"lks.pressDim"];
+    [knob removeAnimationForKey:@"lks.eclipseShadow"];
+    [knob removeAnimationForKey:@"lks.eclipseGlow"];
+    [day removeAnimationForKey:@"lks.fade"];
+    knob.transform = CATransform3DIdentity;
+    objc_setAssociatedObject(sw, &kLKSAnimRowKey, nil,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-}
-
-/// 只读查询：实例上是否挂着一张仍有效的许可（仅用于日志/按压反馈判断）。
-static BOOL LKSHasRecentUserValueChanged(UISwitch *sw) {
-    NSArray *rec = objc_getAssociatedObject(sw, &kLKSUserEventKey);
-    if (![rec isKindOfClass:NSArray.class] || rec.count != 2) return NO;
-    CFTimeInterval dt = CACurrentMediaTime() - [rec[0] doubleValue];
-    return (dt >= 0.0 && dt < kLKSUserEventTTL);
-}
-
-/// 3.8.5：许可是否仍然有效且目标正好是 on（不消费）。
-static BOOL LKSUserValuePendingFor(UISwitch *sw, BOOL on) {
-    NSArray *rec = objc_getAssociatedObject(sw, &kLKSUserEventKey);
-    if (![rec isKindOfClass:NSArray.class] || rec.count != 2) return NO;
-    CFTimeInterval dt = CACurrentMediaTime() - [rec[0] doubleValue];
-    return (dt >= 0.0 && dt < kLKSUserEventTTL) && ([rec[1] boolValue] == on);
-}
-
-/// 一次性消费：本次要绘制的状态必须恰好是用户切到的那个值。
-static BOOL LKSConsumeUserValueChanged(UISwitch *sw, BOOL on) {
-    NSArray *rec = objc_getAssociatedObject(sw, &kLKSUserEventKey);
-    if (![rec isKindOfClass:NSArray.class] || rec.count != 2) return NO;
-    CFTimeInterval dt = CACurrentMediaTime() - [rec[0] doubleValue];
-    BOOL valid = (dt >= 0.0 && dt < kLKSUserEventTTL) && ([rec[1] boolValue] == on);
-    LKSClearUserValueChanged(sw);   // 无论成败都用一次即焚
-    return valid;
-}
-
-/// 程序式改值（reload / cell 复用 / 代码 setOn:）时调用：如果实例上残留的
-/// 许可指向的状态与这次配置的值不同，说明它已经被搬去别的行了，立即作废。
-static void LKSDropStaleUserEvent(UISwitch *sw, BOOL on) {
-    NSArray *rec = objc_getAssociatedObject(sw, &kLKSUserEventKey);
-    if (![rec isKindOfClass:NSArray.class] || rec.count != 2) return;
-    if ([rec[1] boolValue] != on) LKSClearUserValueChanged(sw);
 }
 
 /// 昼夜琉璃的点击反馈：球被按下去的一瞬间横向撑开、纵向压扁，
@@ -1401,24 +1456,26 @@ static void LKSDrawSwitch(UISwitch *sw) {
     fingerprint = fingerprint * 131u + (NSUInteger)lround(bounds.size.height * 100.0);
     fingerprint = fingerprint * 131u + (NSUInteger)lround(scale * 100.0);
 
-    // 3.8.5：指纹一致时若没有匹配许可，直接短路并清掉残留许可（3.8.4）。
-    // 但若此刻确实挂着一张匹配的许可 —— 画面已被前面某次同步绘制无动画
-    // 落位（例如 UIKit 先 setOn: 后发 valueChanged），就强制重走一遍绘制，
-    // 并从另一端补播过渡：既保住 0.95s 慢滑观感，也不让许可滞留到别的行。
+    // 3.8.6：这一次绘制有没有资格播滑动动画 —— 只认「用户按下时那条行」。
+    // 没有手势记录时（滚动、复用、程序改值）立刻返回 NO，不进字符串拼接。
+    BOOL userTouched = LKSGestureAllows(sw, on);
     BOOL forceReplay = NO;
     if (sameGeometry && prev && prev.unsignedIntegerValue == fingerprint) {
-        if (!LKSUserValuePendingFor(sw, on)) {
-            LKSClearUserValueChanged(sw);
-            return;   // 外观与几何都没变，短路（滚动时每帧都走这条）
+        if (!userTouched) {
+            // 外观与几何都没变，短路（滚动时每帧都走这条）。
+            // 3.8.6：但这个实例身上若还挂着「上一行」正在播的滑动动画
+            // （刚被 reload 搬过来），必须立刻摘掉，否则动画会跟着实例
+            // 在新行上继续跑 —— 就是「点一个、旁边那个也在滑」。
+            NSArray *animRow = objc_getAssociatedObject(sw, &kLKSAnimRowKey);
+            if (animRow && !LKSRowSignatureMatches(animRow, sw)) {
+                LKSStripShiftAnimations(sw);
+            }
+            return;
         }
+        // 这一行此刻显示的已经是目标状态（相邻实例对调，或 UIKit 先落位
+        // 才发 valueChanged）：强制从对端补播一次慢滑，观感仍留在被点的行。
         forceReplay = YES;
     }
-    // 只有真的要画了才去算行号：LKSRowKeyOf 要遍历父视图并格式化字符串，
-    // 放进每帧都走的热路径纯属浪费（它现在只服务于日志）。
-    // 3.8.4：一次性消费实例级许可 —— 只有「用户刚点的这个实例」且
-    // 「目标值就是这次要画的值」才允许播滑动动画。取用即焚，之后同一
-    // 实例被 reload 搬到别的行再重画时拿不到许可，不会再动一次。
-    BOOL userTouched = LKSConsumeUserValueChanged(sw, on);
 
     UIImage *offTrack = [LKSThemeRenderer trackImageForTheme:theme on:NO  rtl:rtl];
     UIImage *onTrack  = [LKSThemeRenderer trackImageForTheme:theme on:YES rtl:rtl];
@@ -1738,10 +1795,15 @@ static void LKSDrawSwitch(UISwitch *sw) {
     if (willMorph && !CGPointEqualToPoint(fromCenter, knob.position)) {
         CFTimeInterval glide = (theme == LKSThemeEclipse)
                                    ? kLKSEclipseDuration : kLKSGlideDuration;
-        // 3.8.5：记下这个实例刚刚播过滑动动画的时刻，valueChanged 紧跟
-        // setOn: 到达时据此跳过一次，避免重复补播。
-        objc_setAssociatedObject(sw, &kLKSLastShiftKey, @(CACurrentMediaTime()),
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        // 3.8.6：记下这次动画属于哪一行 —— 这个实例若在动画途中被 reload
+        // 搬去别的行，下一帧据此立刻把动画摘掉；同时把这一笔手势消费掉，
+        // 本行后续的重绘、以及 valueChanged 的重复回调都不再补播。
+        NSArray *animRow = LKSRowSignatureOf(sw);
+        if (animRow) {
+            objc_setAssociatedObject(sw, &kLKSAnimRowKey, animRow,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        gLKSGestureDone = YES;
         // 按压脉冲（昼夜琉璃）也挂在 transform 上，先摘掉免得和果冻抢占同一条 keyPath。
         [knob removeAnimationForKey:@"lks.press"];
         [knob addAnimation:LKSGlideShiftAnimation(fromCenter, knob.position, glide)
@@ -1759,6 +1821,10 @@ static void LKSDrawSwitch(UISwitch *sw) {
         [knob removeAnimationForKey:@"lks.jellyDim"];
         [knob removeAnimationForKey:@"lks.glideJelly"];
         knob.transform = CATransform3DIdentity;
+        if (objc_getAssociatedObject(sw, &kLKSAnimRowKey)) {
+            objc_setAssociatedObject(sw, &kLKSAnimRowKey, nil,
+                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
     }
     LKSUpdateSharinganTomoe(knob, theme, side, haveTexture);
     LKSUpdateCelestialEffects(knob, theme, side, haveTexture, on);
@@ -1892,10 +1958,7 @@ static void LKSScheduleResumeAfterTransition(UISwitch *sw) {
 /// 滚动过程里几乎不会产生任何实际绘制。
 static void LKSScheduleSwitch(UISwitch *sw) {
     if (!NSThread.isMainThread) return;
-    if (!sw.window) {                // 不在窗口上就没有可见性，不画
-        LKSClearUserValueChanged(sw);   // 3.8.4：离屏时不留动画许可
-        return;
-    }
+    if (!sw.window) return;          // 不在窗口上就没有可见性，不画
     // 3.7.2：页面正在被弹出时彻底停工（见下方 LKSIsLeavingScreen 的注释）。
     if (LKSIsLeavingScreen(sw)) {
         CALayer *ov = objc_getAssociatedObject(sw, &kLKSOverlayKey);
@@ -1925,16 +1988,10 @@ static void LKSScheduleSwitch(UISwitch *sw) {
 
 static void LKSActionValueChanged(UISwitch *sw, __unused SEL selector, __unused id sender) {
     if (!NSThread.isMainThread || !sw.window) return;
-    // 3.8.5：setOn: 已恢复同步绘制；若这次点击的动画刚刚由 setOn: 那一帧
-    // 播完（beginTracking 提前写的许可已被消费），valueChanged 再打许可
-    // 会触发补播把动画重来一遍 —— 直接跳过。
-    NSNumber *lastShift = objc_getAssociatedObject(sw, &kLKSLastShiftKey);
-    if (lastShift && (CACurrentMediaTime() - lastShift.doubleValue) < 0.40) {
-        return;
-    }
-    // 3.8.4：真实用户交互最可靠的信号，也是唯一的动画许可来源。
-    // 打标绑定「这个实例 + 它此刻的值」，下面的同步绘制取用即焚。
-    LKSMarkUserValueChanged(sw);
+    // 3.8.6：按下时（beginTracking）已经记下行级手势。这里只做兜底：
+    // 已有未消费记录时绝不覆盖 —— 那一刻实例可能已经被 reload 搬走了，
+    // 现在算出来的行身份是错的（会把动画放到邻行上）。
+    LKSMarkGestureFromValueChanged(sw);
     // 昼夜琉璃：给玻璃球一次压扁 + 变透的点击反馈。
     LKSPlayPressPulse(sw);
     LKSScheduleSwitch(sw);
@@ -1962,34 +2019,22 @@ static SEL gLKSValueChangedSelector;
 
 /// UIControl 收到手指按下的入口。
 ///
-/// 3.8.5：按下的一瞬间就给「这个实例」写动画许可（目标位 = 取反）。
-/// setOn: 已恢复同步绘制，UIKit 在触摸里先调 setOn: 再发 valueChanged；
-/// 若等到 valueChanged 才打许可，setOn: 那次同步绘制就只能无动画落位。
-/// 许可挂在实例关联对象上，别的开关、以及之后被复用到别的行的同一实例
-/// 都拿不到跨实例的许可（一次性消费，见 LKSConsumeUserValueChanged）。
+/// 3.8.6：按下的一瞬间记下「这一行 + 原值 + 目标值」。这是唯一可靠的
+/// 时机 —— 等 valueChanged 到达时，App 的 handler 可能已经 reload 并把
+/// 这个实例搬到了相邻行，那会儿算出来的行身份会指向错的开关。
 static BOOL LKSBeginTracking(UIControl *control, SEL selector, UITouch *touch, UIEvent *event) {
     BOOL result = gOrigBeginTracking ? gOrigBeginTracking(control, selector, touch, event) : NO;
     if (NSThread.isMainThread && [control isKindOfClass:[UISwitch class]]) {
-        UISwitch *sw = (UISwitch *)control;
-        objc_setAssociatedObject(sw, &kLKSUserEventKey,
-                                 @[ @(CACurrentMediaTime()), @(!sw.isOn) ],
-                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LKSBeginGesture((UISwitch *)control);
     }
     return result;
 }
 
-/// 松手时如果最终值没有翻到许可目标（拖走取消、或触摸没产生切换），
-/// 立刻作废许可，避免它残留 0.35s 被后续复用/布局误消费。
+/// 松手：这里只转发。许可的有效性由「行身份 + 目标值 + 有效期」在绘制时
+/// 判定，不在这里取消 —— 有些宿主是在 endTracking 返回之后才翻值、发
+/// valueChanged，提前取消会把正常的点击也挡掉。
 static void LKSEndTracking(UIControl *control, SEL selector, UITouch *touch, UIEvent *event) {
     if (gOrigEndTracking) gOrigEndTracking(control, selector, touch, event);
-    if (NSThread.isMainThread && [control isKindOfClass:[UISwitch class]]) {
-        UISwitch *sw = (UISwitch *)control;
-        NSArray *rec = objc_getAssociatedObject(sw, &kLKSUserEventKey);
-        if ([rec isKindOfClass:NSArray.class] && rec.count == 2 &&
-            ([rec[1] boolValue] != sw.isOn)) {
-            LKSClearUserValueChanged(sw);
-        }
-    }
 }
 
 static void LKSLayoutSubviews(UISwitch *sw, SEL selector) {
@@ -2026,35 +2071,29 @@ static void LKSDidMoveToWindow(UISwitch *sw, SEL selector) {
             objc_setAssociatedObject(sw, &kLKSAppearanceKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             objc_setAssociatedObject(sw, &kLKSTouchTokenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        // 离开窗口的实例（可能马上被复用给别的行）不留任何动画许可。
-        LKSClearUserValueChanged(sw);
+        // 3.8.6：许可已改为行级，不再在实例离屏时清除（离屏的可能正是
+        // 被 reload 搬家的那颗，清了会让被点行的补播失效）。
     }
 }
 
 static void LKSSetOn(UISwitch *sw, SEL selector, BOOL on) {
     BOOL wasOn = sw.isOn;
     BOOL changed = NSThread.isMainThread && sw.window && (wasOn != on);
-    BOOL touched = NSThread.isMainThread && LKSHasRecentUserValueChanged(sw);
     if (gOrigSetOn) gOrigSetOn(sw, selector, on);
     if (changed) {
-        LKSTrace("seton p=%s row=%s %d->%d touch=%d anim=0",
+        LKSTrace("seton p=%s row=%s %d->%d",
                  getprogname(), LKSRowKeyOf(sw).UTF8String ?: "?",
-                 (int)wasOn, (int)on, (int)touched);
+                 (int)wasOn, (int)on);
     }
-    // 3.8.4：程序式改值（cell 复用 / reload / 业务回滚）与残留许可的目标
-    // 不一致时立即作废，绝不让旧许可把动画带到别行。
-    if (NSThread.isMainThread) LKSDropStaleUserEvent(sw, on);
     // 2.6.7：无论这次 setOn: 有没有改变值，都再对一次指纹。
     // 值没变但 cell 被复用到另一行时，几何变了，照样要重画。
-    // 3.8.5：恢复同步绘制 —— 延迟一帧会让复用中的 cell 先以旧画面示人，
-    // 就是「点一个、旁边闪一下」。许可已由 beginTracking 实例级写好。
+    // 3.8.6：同步绘制；是否播动画由「行级手势」在 LKSDrawSwitch 里判定。
     LKSScheduleSwitch(sw);
 }
 
 static void LKSSetOnAnimated(UISwitch *sw, SEL selector, BOOL on, BOOL animated) {
     BOOL wasOn = sw.isOn;
     BOOL changed = NSThread.isMainThread && sw.window && (wasOn != on);
-    BOOL touched = NSThread.isMainThread && LKSHasRecentUserValueChanged(sw);
     // 2.6.5：animated 一律传 NO。
     //
     // 2.6.4 曾经把原生子视图 hidden 掉去挡这颗系统滑块，结果整个开关
@@ -2066,15 +2105,13 @@ static void LKSSetOnAnimated(UISwitch *sw, SEL selector, BOOL on, BOOL animated)
     // 的画面。开关的观感本来就由我们的 overlay 决定（2.6.3 起直接落位），
     // 这里传 NO 不会让手感更差。
     if (changed) {
-        LKSTrace("seton p=%s row=%s %d->%d touch=%d anim=%d",
+        LKSTrace("seton p=%s row=%s %d->%d anim=%d",
                  getprogname(), LKSRowKeyOf(sw).UTF8String ?: "?",
-                 (int)wasOn, (int)on, (int)touched, (int)animated);
+                 (int)wasOn, (int)on, (int)animated);
     }
     (void)animated;
     if (gOrigSetOnAnimated) gOrigSetOnAnimated(sw, selector, on, NO);
-    // 3.8.4：同 LKSSetOn，程序式配置与残留许可目标不符时立即作废。
-    if (NSThread.isMainThread) LKSDropStaleUserEvent(sw, on);
-    // 3.8.5：同 LKSSetOn，恢复同步绘制。
+    // 3.8.6：同 LKSSetOn，同步绘制；动画许可由行级手势判定。
     LKSScheduleSwitch(sw);
 }
 
