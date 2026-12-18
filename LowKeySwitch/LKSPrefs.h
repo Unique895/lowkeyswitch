@@ -37,10 +37,6 @@ BOOL LKSPrefsEnabled(void);
 /// 当前主题下标，未选择时返回 -1。
 NSInteger LKSPrefsTheme(void);
 
-/// 3.9.3 诊断报告开关。默认 NO —— 打开后才记录动画时序日志。
-BOOL LKSPrefsDiagnostic(void);
-void LKSPrefsSetDiagnostic(BOOL on);
-
 void LKSPrefsSetEnabled(BOOL enabled);
 void LKSPrefsSetTheme(NSInteger theme);
 
@@ -51,8 +47,7 @@ void LKSPrefsSetTheme(NSInteger theme);
 NSString *LKSPrefsStateName(void);
 
 /// 读取已发布的状态。返回 NO 表示还没发布过（或格式不合法）。
-/// 3.9.3：diag 输出诊断报告开关（可为 NULL）。
-BOOL LKSPrefsCopyPublishedState(BOOL * _Nullable enabled, NSInteger * _Nullable theme, BOOL * _Nullable diag);
+BOOL LKSPrefsCopyPublishedState(BOOL * _Nullable enabled, NSInteger * _Nullable theme);
 
 /// 一次取回 domain 下全部键值。
 /// 注入层只在「第一个 UISwitch 出现」和「收到变化通知」时调用，
