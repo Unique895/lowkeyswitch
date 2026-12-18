@@ -451,13 +451,14 @@ static CAMediaTimingFunction *LKSShiftTiming(void) {
 
 /// 3.8.2：方案 C「果冻拉伸」——全部主题统一用这一套。
 ///
-/// 5.0.0：时长从 0.95s 收到 0.56s，改成预览页同款的「冲过头再弹回」：
-/// 先把球快速滑到终点之外约 13% 处，再轻轻咬回终点，一眼就是一次干净的
-/// 回弹抖动（对应预览页 cubic-bezier(.34,1.7,.5,1)）。
-static const CFTimeInterval kLKSGlideDuration = 0.56;
+/// 5.0.0：时长从 0.95s 收到 0.56s，改成预览页同款的「冲过头再弹回」；
+/// 5.0.0 修订：0.56s 实测偏快，放慢到 0.80s，仍保留同样的过冲与回弹节奏：
+/// 先把球滑到终点之外约 13% 处，再轻轻咬回终点（对应预览页
+/// cubic-bezier(.34,1.7,.5,1)）。
+static const CFTimeInterval kLKSGlideDuration = 0.80;
 
 /// 日蚀沿用同一节奏。
-static const CFTimeInterval kLKSEclipseDuration = 0.56;
+static const CFTimeInterval kLKSEclipseDuration = 0.80;
 
 /// 位移缓动 cubic-bezier(.42, .02, .28, 1)：起步轻、中段顺、收尾柔，
 /// 与预览 HTML 里方案 C 的曲线完全一致。
@@ -1084,48 +1085,12 @@ static void LKSRemoveChildLayers(CALayer *parent, NSArray<NSString *> *names) {
     }
 }
 
-/// 5.0.0 CPU 优化：常驻循环动效（repeatCount = FLT_MAX 的那批）的预算门控。
-///
-/// 这批动画一挂上，CoreAnimation 就得持续逐帧合成：设置页一屏二十来行预览
-/// 开关全在转，或列表里每颗开关各带一套特效，都会一直唤醒 GPU，体感就是
-/// 发烫掉电。因此统一收三道闸：
-///   1) 设置页预览开关（lks.preview.*）一律静态展示：外观和点击时的浮层
-///      抖动都在，只是不再常驻旋转 / 下雨 / 闪星；
-///   2) App 失活或进后台时全部停转（LKSHandleAppActive 负责摘动画）；
-///   3) 同一进程最多 kLKSMaxLoopAnimations 颗真实开关同时播常驻动效。
-static NSInteger LKSPreviewThemeFor(UISwitch *sw);   // 定义在下方
-
-static const NSUInteger kLKSMaxLoopAnimations = 2;
-static BOOL gLKSAppActive = YES;
-static NSHashTable<UISwitch *> *gLKSLoopSwitch = nil;
-
-/// 这颗开关此刻能不能挂常驻循环动效；能就把它记进本进程的预算。
-static BOOL LKSLoopAnimationAllowed(UISwitch *sw) {
-    if (!sw || !sw.window || sw.hidden) return NO;
-    if (!gLKSAppActive) return NO;
-    // 设置页预览行静态展示 —— 这是最常见、也最耗电的一屏。
-    if (LKSPreviewThemeFor(sw) != NSIntegerMin) return NO;
-    if (!gLKSLoopSwitch) gLKSLoopSwitch = [NSHashTable weakObjectsHashTable];
-    if ([gLKSLoopSwitch containsObject:sw]) return YES;
-    NSHashTable<UISwitch *> *fresh = [NSHashTable weakObjectsHashTable];
-    for (UISwitch *s in gLKSLoopSwitch.allObjects) {
-        if (s.window && !s.hidden) [fresh addObject:s];
-    }
-    if (fresh.count >= kLKSMaxLoopAnimations) {
-        gLKSLoopSwitch = fresh;
-        return NO;
-    }
-    [fresh addObject:sw];
-    gLKSLoopSwitch = fresh;
-    return YES;
-}
-
 /// 晴雨凝珠的两套持续动效：
 ///   · 太阳的光芒绕日心匀速转（9s 一圈），亮度同时做一次呼吸；
 ///   · 雨天四道雨滴从云底循环落下（0.86s 一趟），两组错开半拍。
 /// 都挂在 knob 的子层上，不碰 overlay 的五层结构（subs.count == 5）。
 static void LKSUpdateWeatherEffects(CALayer *knob, LKSTheme theme, CGFloat side,
-                                    BOOL haveTexture, BOOL on, BOOL animate) {
+                                    BOOL haveTexture, BOOL on) {
     NSArray *names = @[ @"lks.weatherSun", @"lks.weatherRainA", @"lks.weatherRainB" ];
     if (theme != LKSThemeGlassWeather || !haveTexture || side < 8.0) {
         LKSRemoveChildLayers(knob, names);
@@ -1152,7 +1117,7 @@ static void LKSUpdateWeatherEffects(CALayer *knob, LKSTheme theme, CGFloat side,
     // 关态整体收掉（雨天才不转太阳）。开态的模型值是 1，可见度交给下面
     // 那条呼吸动画在 0.88~1.0 之间摆；就算动画被系统摘掉，太阳也还在。
     sun.opacity = on ? 1.0f : 0.0f;
-    if (on && animate) {
+    if (on) {
         if (![sun animationForKey:@"lks.sunspin"]) {
             CABasicAnimation *spin =
                 [CABasicAnimation animationWithKeyPath:@"transform.rotation"];
@@ -1209,7 +1174,7 @@ static void LKSUpdateWeatherEffects(CALayer *knob, LKSTheme theme, CGFloat side,
         }
         rain.path = drops.CGPath;
 
-        if (!on && animate) {
+        if (!on) {
             if (![rain animationForKey:@"lks.rainfall"]) {
                 // 落 4.6 个设计点：比雨滴本身（2.2）长得多，
                 // 看起来才是「落下并消失在球底」，而不是一根线原地抖。
@@ -1252,7 +1217,7 @@ static void LKSUpdateWeatherEffects(CALayer *knob, LKSTheme theme, CGFloat side,
 /// 为什么不是让整颗球绕 z 轴转：球是圆的，绕 z 轴转在视觉上等于没转；
 /// 而让球在轨道上滚，那是「切换」，不是「自转」。
 static void LKSUpdateMidAutumnMoon(CALayer *knob, LKSTheme theme, CGFloat side,
-                                   BOOL haveTexture, BOOL animate) {
+                                   BOOL haveTexture) {
     if (theme != LKSThemeMidAutumn || !haveTexture || side < 8.0) {
         LKSRemoveChildLayers(knob, @[ @"lks.moon" ]);
         return;
@@ -1300,9 +1265,7 @@ static void LKSUpdateMidAutumnMoon(CALayer *knob, LKSTheme theme, CGFloat side,
 
     // 同一个 key 反复布局时命中已有动画，相位保持连续；切走主题时
     // 整层被摘掉，动画跟着一起走，不会留在层树上拖累 pop 快照。
-    if (!animate) {
-        [wrap removeAnimationForKey:@"lks.moonspin"];
-    } else if (![wrap animationForKey:@"lks.moonspin"]) {
+    if (![wrap animationForKey:@"lks.moonspin"]) {
         CABasicAnimation *slide =
             [CABasicAnimation animationWithKeyPath:@"transform.translation.x"];
         slide.fromValue = @0;
@@ -1331,8 +1294,7 @@ static void LKSUpdateMidAutumnMoon(CALayer *knob, LKSTheme theme, CGFloat side,
 /// 几何按「轨道高 31pt」写死，h 变了整体等比缩放（s = h/31）。
 /// 轨道以球心为中心 —— 球滑到哪，环就跟到哪，这是「球在轨道里」的前提。
 static void LKSUpdateOrbit(CALayer *orbit, CGFloat h, CGFloat endX,
-                           LKSTheme theme, BOOL on, BOOL light, BOOL justOpened,
-                           BOOL animate) {
+                           LKSTheme theme, BOOL on, BOOL light, BOOL justOpened) {
     if (!orbit) return;
 
     if (theme != LKSThemeOrbit) {
@@ -1421,7 +1383,7 @@ static void LKSUpdateOrbit(CALayer *orbit, CGFloat h, CGFloat endX,
         if ([l.name isEqualToString:@"lks.orbitSat"]) { sat = l; break; }
     }
 
-    if (on && animate) {
+    if (on) {
         if (![spin animationForKey:@"lks.orbitSpin"]) {
             CABasicAnimation *spinAnim =
                 [CABasicAnimation animationWithKeyPath:@"transform.rotation"];
@@ -1576,8 +1538,7 @@ static CALayer *LKSCreateOverlay(void) {
 
 /// 写轮眼保持 2.3.2 原始旋转实现；写轮眼·半透共用同一套层，只是路径更靠内、
 /// 转速更慢（30 秒一圈）、勾玉透明度 92%，并且两态都在转。
-static void LKSUpdateSharinganTomoe(CALayer *knob, LKSTheme theme, CGFloat side,
-                                    BOOL haveTexture, BOOL animate) {
+static void LKSUpdateSharinganTomoe(CALayer *knob, LKSTheme theme, CGFloat side, BOOL haveTexture) {
     BOOL glass = (theme == LKSThemeSharinganGlass);
     CAShapeLayer *tomoe = nil;
     for (CALayer *l in knob.sublayers) {
@@ -1608,10 +1569,7 @@ static void LKSUpdateSharinganTomoe(CALayer *knob, LKSTheme theme, CGFloat side,
     // 两个主题用不同的动画 key：切换主题时旧动画会被摘掉，
     // 同主题反复布局则命中已有 key、角度保持连续，不会每次刷新都跳回 0°。
     NSString *spinKey = glass ? @"lks.spinGlass" : @"lks.spin";
-    if (!animate) {
-        [tomoe removeAnimationForKey:@"lks.spin"];
-        [tomoe removeAnimationForKey:@"lks.spinGlass"];
-    } else if (![tomoe animationForKey:spinKey]) {
+    if (![tomoe animationForKey:spinKey]) {
         [tomoe removeAnimationForKey:@"lks.spin"];
         [tomoe removeAnimationForKey:@"lks.spinGlass"];
         CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation"];
@@ -1630,7 +1588,7 @@ static void LKSUpdateSharinganTomoe(CALayer *knob, LKSTheme theme, CGFloat side,
 
 /// 日月星辰动态层：打开时日光环绕光点旋转，关闭时星光闪烁。
 static void LKSUpdateCelestialEffects(CALayer *knob, LKSTheme theme, CGFloat side,
-                                      BOOL haveTexture, BOOL on, BOOL animate) {
+                                      BOOL haveTexture, BOOL on) {
     CAShapeLayer *effect = nil;
     for (CALayer *l in knob.sublayers) {
         if ([l.name isEqualToString:@"lks.celestial"]) { effect = (CAShapeLayer *)l; break; }
@@ -1660,9 +1618,7 @@ static void LKSUpdateCelestialEffects(CALayer *knob, LKSTheme theme, CGFloat sid
         ? [UIColor colorWithRed:1.0 green:0.992 blue:0.941 alpha:0.86].CGColor : NULL;
     if (on) {
         [shape removeAnimationForKey:@"lks.twinkle"];
-        if (!animate) {
-            [shape removeAnimationForKey:@"lks.spin"];
-        } else if (![shape animationForKey:@"lks.spin"]) {
+        if (![shape animationForKey:@"lks.spin"]) {
             CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation"];
             spin.fromValue = @0; spin.toValue = @(2.0 * M_PI);
             spin.duration = 14.0; spin.repeatCount = FLT_MAX; spin.removedOnCompletion = NO;
@@ -1671,10 +1627,6 @@ static void LKSUpdateCelestialEffects(CALayer *knob, LKSTheme theme, CGFloat sid
         }
     } else {
         [shape removeAnimationForKey:@"lks.spin"];
-        if (!animate) {
-            [shape removeAnimationForKey:@"lks.twinkle"];
-            return;
-        }
         CABasicAnimation *twinkle = [CABasicAnimation animationWithKeyPath:@"opacity"];
         twinkle.fromValue = @0.38; twinkle.toValue = @1.0;
         twinkle.duration = 1.8; twinkle.autoreverses = YES;
@@ -1811,8 +1763,8 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     knob.position = toCenter;
     knob.opacity = enabled ? 1.0f : 0.72f;
     // 复用写轮眼勾玉 / 日月星辰特效，让浮层与真开关外观一致。
-    LKSUpdateSharinganTomoe(knob, theme, side, haveTexture, YES);
-    LKSUpdateCelestialEffects(knob, theme, side, haveTexture, fromOn, YES);
+    LKSUpdateSharinganTomoe(knob, theme, side, haveTexture);
+    LKSUpdateCelestialEffects(knob, theme, side, haveTexture, fromOn);
 
     [win.layer addSublayer:ghost];
 
@@ -2412,21 +2364,18 @@ static void LKSDrawSwitch(UISwitch *sw) {
         // 3.8.7：正在播动画的实例被静态重画了（动画已被摘掉），看门狗收工。
         if (gLKSAnimOwner == sw) LKSStopGlideWatch();
     }
-    // 5.0.0 CPU 优化：常驻循环动效统一走预算门控（设置页预览静态、失活停转、
-    // 每进程最多 2 颗真实开关同时播），其余开关只保留静态外观。
-    BOOL loopAnim = LKSLoopAnimationAllowed(sw);
-    LKSUpdateSharinganTomoe(knob, theme, side, haveTexture, loopAnim);
-    LKSUpdateCelestialEffects(knob, theme, side, haveTexture, on, loopAnim);
+    LKSUpdateSharinganTomoe(knob, theme, side, haveTexture);
+    LKSUpdateCelestialEffects(knob, theme, side, haveTexture, on);
     // 晴雨凝珠：太阳光芒常转、雨天持续落雨。两套动效都挂在 knob 子层，
     // 只在球真的在屏上时跑；换主题/换状态时在这里统一摘挂。
-    LKSUpdateWeatherEffects(knob, theme, side, haveTexture, on, loopAnim);
+    LKSUpdateWeatherEffects(knob, theme, side, haveTexture, on);
     // 月夜·中秋：月球表面的斑纹 30 秒滚一圈。两态都在转 ——
     // 关掉时月亮仍然挂在天上，这正是这个主题的表达。
-    LKSUpdateMidAutumnMoon(knob, theme, side, haveTexture, loopAnim);
+    LKSUpdateMidAutumnMoon(knob, theme, side, haveTexture);
     // 星轨漫游：三条轨道 42 秒自转、卫星 7 秒公转。挂在 overlay 的
     // lks.orbit 容器里（day 之上、knob 之下），轨道才能从球后面穿过去。
     LKSUpdateOrbit(orbit, h, endX, theme, on, neonLight,
-                   (prevDayOpacity < 0.5 && on), loopAnim);
+                   (prevDayOpacity < 0.5 && on));
     overlay.opacity = enabled ? 1.0f : 0.85f;
     // iOS 16 的 UISwitch 会在自己的 layer 里放内部视图层，个别界面
     // （时钟的闹钟编辑页就是）会把这些层插到最上面。zPosition 是同层
@@ -2509,31 +2458,6 @@ static void LKSStripLoopAnimations(CALayer *layer) {
         [layer removeAnimationForKey:keys[i]];
     }
     for (CALayer *sub in layer.sublayers.copy) LKSStripLoopAnimations(sub);
-}
-
-/// 5.0.0 CPU 优化：App 失活时停掉所有常驻循环动效，回前台再按预算重建。
-/// 失活（下拉通知中心、来电、进后台）期间没人看得到开关在转，动画却还在
-/// 以 60fps 空转，最费电的就是这一段。
-static void LKSHandleAppActive(BOOL active) {
-    if (!NSThread.isMainThread) return;
-    if (gLKSAppActive == active) return;
-    gLKSAppActive = active;
-    if (!gLKSVisible) return;
-    if (active) {
-        // 回前台：清掉指纹让每颗可见开关重画一次 —— 常驻动效按预算重挂。
-        for (UISwitch *sw in gLKSVisible.allObjects) {
-            if (!sw.window) continue;
-            objc_setAssociatedObject(sw, &kLKSAppearanceKey, nil,
-                                     OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            LKSScheduleSwitch(sw);
-        }
-    } else {
-        if (gLKSLoopSwitch) [gLKSLoopSwitch removeAllObjects];
-        for (UISwitch *sw in gLKSVisible.allObjects) {
-            CALayer *ov = objc_getAssociatedObject(sw, &kLKSOverlayKey);
-            if (ov) LKSStripLoopAnimations(ov);
-        }
-    }
 }
 
 /// 侧滑返回中途松手（转场被取消）时，页面还在，得把动画重新挂回去。
@@ -2811,8 +2735,6 @@ static void LKSReloadOnMain(__unused void *context) {
         LKSLog("reload prog=%s enabled=%d theme=%ld switches=%lu",
                getprogname(), (int)gLKSEnabled, (long)gLKSTheme, (unsigned long)visible);
     }
-    // 主题刚换过，旧的常驻动效预算作废，按新主题重新分配。
-    if (gLKSLoopSwitch) [gLKSLoopSwitch removeAllObjects];
     for (UISwitch *sw in gLKSVisible.allObjects) LKSScheduleSwitch(sw);
 }
 
@@ -2879,20 +2801,6 @@ static void LKSInstallHooks(__unused void *context) {
     // 通知注册不依赖 UISwitch 是否存在，先做。这样即使类还没就绪，
     // 设置页改主题时本进程也能收到广播。
     LKSRegisterDarwinNotify();
-    // 5.0.0 CPU 优化：失活 / 回前台时统一停转或恢复常驻循环动效。
-    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
-    [center addObserverForName:UIApplicationWillResignActiveNotification
-                        object:nil
-                         queue:[NSOperationQueue mainQueue]
-                    usingBlock:^(__unused NSNotification *note) {
-        LKSHandleAppActive(NO);
-    }];
-    [center addObserverForName:UIApplicationDidBecomeActiveNotification
-                        object:nil
-                         queue:[NSOperationQueue mainQueue]
-                    usingBlock:^(__unused NSNotification *note) {
-        LKSHandleAppActive(YES);
-    }];
 
     // 启动 3 秒后收一次沙盒日志（只有 SpringBoard 会真的干活，其余进程秒退）。
     // 放到延迟队列里做，绝不在 constructor 阶段碰文件系统。
