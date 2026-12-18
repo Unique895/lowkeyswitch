@@ -3229,7 +3229,11 @@ static void LKSDrawEclipseTrack(CGContextRef ctx, CGRect rect, BOOL on) {
 #if defined(LKS_REGISTRY_ONLY)
     return;
 #endif
-    // 1) 胶囊底色：关态深棕玻璃，开态暖米色。中间停点 0.55 与参考稿的
+    // 3.8.1：开关的「开」呈现夜幕（深棕、圆环在右罩住月亮），「关」呈现
+    // 日光（暖米、圆环在左罩住太阳）。函数内部仍以 on 代表日光态，所以
+    // 这里先把开关状态取反，后面的配色逻辑一行都不用动。
+    on = !on;
+    // 1) 胶囊底色：日光态暖米色，夜幕态深棕玻璃。中间停点 0.55 与参考稿的
     //    46% / 52% 很接近，直接用现成的三段渐变。
     if (on) {
         LKSGradient3(ctx, rect, 0xC9BBAA, 0xB4A491, 0x988873);
@@ -3301,6 +3305,9 @@ static void LKSDrawEclipseKnob(CGContextRef ctx, CGRect circle, BOOL on) {
 #if defined(LKS_REGISTRY_ONLY)
     return;
 #endif
+    // 3.8.1：与 LKSDrawEclipseTrack 一致 —— 开关打开时圆环是夜幕态
+    // （暗环、亮晕关掉），关闭时才是日光态（亮环、柔白光晕）。
+    on = !on;
     const CGFloat cx = CGRectGetMidX(circle);   // 12
     const CGFloat cy = CGRectGetMidY(circle);   // 12
     const CGFloat R  = CGRectGetWidth(circle) / 2.0;   // 11
@@ -3875,11 +3882,11 @@ static UIBezierPath *LKSGlassTomoePath24(void) {
         LKSPikaTrackColors(on, &top, &mid, &bottom);
         return @[LKSColor(top, 1.0), LKSColor(bottom, 1.0)];
     }
-    // 日蚀的胶囊也是整条竖直渐变（关态深棕、开态暖米），圆角外必须
-    // 垫同端点渐变，否则系统轨道的绿/灰会从圆角边缘透出一圈脏描边。
+    // 日蚀的胶囊也是整条竖直渐变（开态夜幕深棕、关态日光暖米），圆角外
+    // 必须垫同端点渐变，否则系统轨道的绿/灰会从圆角边缘透出一圈脏描边。
     if (theme == LKSThemeEclipse) {
-        return on ? @[LKSColor(0xC9BBAA, 1.0), LKSColor(0x988873, 1.0)]
-                  : @[LKSColor(0x3C332B, 1.0), LKSColor(0x1A1613, 1.0)];
+        return on ? @[LKSColor(0x3C332B, 1.0), LKSColor(0x1A1613, 1.0)]
+                  : @[LKSColor(0xC9BBAA, 1.0), LKSColor(0x988873, 1.0)];
     }
     return nil;
 }
@@ -4101,11 +4108,9 @@ static UIBezierPath *LKSGlassTomoePath24(void) {
 
     // 与注入层共用同一个系数，避免预览和真机滑块大小不一致。
     CGFloat side = kLKSTrackSize.height * [self knobScaleForTheme:theme];
-    // 预览图取的是开态纹理；日蚀的「开」在左侧（圆环罩住太阳），
-    // 与注入层的翻转规则保持一致，设置页里的预览才不会左右颠倒。
-    CGFloat centerX = (theme == LKSThemeEclipse)
-                          ? (kLKSTrackSize.height / 2)
-                          : (kLKSTrackSize.width - kLKSTrackSize.height / 2);
+    // 预览图取的是开态纹理；日蚀的「开」呈现夜幕、圆环停在右侧罩住月亮，
+    // 与注入层一致（默认的右侧位置），设置页里的预览才不会左右颠倒。
+    CGFloat centerX = kLKSTrackSize.width - kLKSTrackSize.height / 2;
     [knob drawInRect:CGRectMake(centerX - side / 2,
                                 (kLKSTrackSize.height - side) / 2, side, side)];
 

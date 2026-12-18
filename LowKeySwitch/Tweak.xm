@@ -1567,11 +1567,11 @@ static void LKSDrawSwitch(UISwitch *sw) {
         CGFloat cx = (on ? 36.6 : 12.9) * s;
         endX = rtl ? (w - cx) : cx;
     }
-    // 日蚀的「开」在左：参考视频里关态（夜幕）圆环停在右侧罩住月亮，
-    // 打开（日光）后缓缓滑到左侧罩住太阳。和系统默认的「开在右」相反，
-    // 这里按主题自己的语义翻转两端；RTL 下镜像规则不变。
+    // 3.8.1：日蚀的开/关视觉对调 —— 打开是夜幕（圆环停在右侧罩住月亮），
+    // 关闭才是日光（圆环在左侧罩住太阳），所以「开在右」与系统默认一致；
+    // 这里仍显式写出，RTL 下按镜像规则同步。
     if (theme == LKSThemeEclipse) {
-        endX = (on != rtl) ? (h / 2.0) : (w - h / 2.0);
+        endX = (on != rtl) ? (w - h / 2.0) : (h / 2.0);
     }
 
     [CATransaction begin];
@@ -1743,10 +1743,11 @@ static void LKSDrawSwitch(UISwitch *sw) {
     // 文案同时换到另一头，所以球滑过去的时候压不到字。
     knob.position = CGPointMake(endX, h / 2.0);
 
-    // 日蚀的环外亮晕：开态亮、关态暗。做在 layer 的 shadow 上而不是烘焙进
-    // 24pt 纹理 —— 纹理边缘只有 1pt 余量，晕不开；shadow 会跟着环一起滑。
-    // 其它主题（包括刚从日蚀切走时）一律清掉，避免残留暖光。
+    // 日蚀的环外亮晕：日光态（关）亮、夜幕态（开）暗。做在 layer 的 shadow
+    // 上而不是烘焙进 24pt 纹理 —— 纹理边缘只有 1pt 余量，晕不开；shadow 会
+    // 跟着环一起滑。其它主题（包括刚从日蚀切走时）一律清掉，避免残留暖光。
     BOOL eclipseShift = (theme == LKSThemeEclipse) && willMorph;
+    const BOOL eclipseDay = !on;   // 3.8.1：日光态 = 开关关闭
     [knob removeAnimationForKey:@"lks.eclipseGlow"];
     [knob removeAnimationForKey:@"lks.eclipseShadow"];
     if (theme == LKSThemeEclipse) {
@@ -1755,13 +1756,13 @@ static void LKSDrawSwitch(UISwitch *sw) {
                                              blue:200.0 / 255.0
                                             alpha:1.0].CGColor;
         knob.shadowOffset = CGSizeZero;
-        knob.shadowRadius = on ? 2.4 : 1.4;
-        CGFloat toShadow = on ? 0.55 : 0.10;
+        knob.shadowRadius = eclipseDay ? 2.4 : 1.4;
+        CGFloat toShadow = eclipseDay ? 0.55 : 0.10;
         if (eclipseShift) {
             // 亮晕慢慢亮起来（或暗下去），不是一点就跳。
             CABasicAnimation *sh =
                 [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
-            sh.fromValue = @(on ? 0.08 : 0.50);
+            sh.fromValue = @(eclipseDay ? 0.08 : 0.50);
             sh.toValue = @(toShadow);
             sh.duration = kLKSEclipseDuration * 0.58;
             sh.timingFunction = LKSShiftTiming();
