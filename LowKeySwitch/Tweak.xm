@@ -662,19 +662,25 @@ static NSArray *LKSRowSignatureOf(UISwitch *sw) {
 
 static BOOL LKSRowSignatureMatches(NSArray *sig, UISwitch *sw) {
     if (![sig isKindOfClass:NSArray.class] || sig.count != 2) return NO;
+    // 3.9.0：同一行只认「屏幕纵坐标」。
+    //
+    // 3.8.9 要求 indexPath 行键与纵坐标同时吻合，结果打开闹钟时
+    // SwiftUI 会先改数据源，indexPathForCell 在那一瞬间会返回另一个
+    // 行号（或者滞后于 cell 内容）——被点那一行的值明明已经切到目标值，
+    // 判定却因行号对不上而失败，首次绘制只能静态落位，之后又不会再有
+    // 第二次绘制，动画这一下就彻底没播（「打开没动态、关闭有」）。
+    // 纵坐标才是「这一行在屏幕上的位置」：行内开关的 y 在开/关前后
+    // 完全不动（实测各行 y 恒定），被搬去相邻行则整整差一行（约 100pt），
+    // 12pt 容差足以区分，且不受 indexPath 刷新时序影响。
+    CGFloat oldY = [sig[1] doubleValue];
+    if (sw.window && oldY >= 0) {
+        CGFloat midY = CGRectGetMidY([sw convertRect:sw.bounds toView:sw.window]);
+        return fabs(midY - oldY) < 12.0;
+    }
+    // 没记到纵坐标（按下时不在窗口上）才退回行键比较。
     NSString *oldKey = sig[0];
     NSString *key = LKSRowKeyOf(sw);
-    // 3.8.9：行键与纵坐标必须**同时**吻合。以前是「有行键就只比行键」，
-    // reload 途中 indexPathForCell 可能还返回旧行号（cell 还没换位置，
-    // 但内容已经被配置成另一行），单比行键会把「已经搬到别行」判成同一行，
-    // 动画就留在错的行上闪一帧。两种判据同时成立才算同一行。
-    if (oldKey.length > 0 && key.length > 0 && ![oldKey isEqualToString:key]) {
-        return NO;
-    }
-    CGFloat oldY = [sig[1] doubleValue];
-    if (oldY < 0 || !sw.window) return NO;
-    CGFloat midY = CGRectGetMidY([sw convertRect:sw.bounds toView:sw.window]);
-    return fabs(midY - oldY) < 12.0;
+    return oldKey.length > 0 && key.length > 0 && [oldKey isEqualToString:key];
 }
 
 static void LKSClearGesture(void) {
@@ -848,6 +854,30 @@ static void LKSGlideWatchTick(void) {
     LKSRehandoffGlide();
 }
 
+/// 3.9.0：手势未消费时的兜底补播。
+///
+/// 打开闹钟这条路径上，首次绘制（setOn: / valueChanged 期间）可能因
+/// 时机问题没拿到许可、直接静态落位；而值已经稳定，之后不会再有绘制，
+/// 动画就彻底丢了。这里在表布局收尾以及每次 setOn 之后检查一次：
+/// 只要手势还在有效期内、动画还没播过、而且被点那一行此刻的开关
+/// 已经等于目标值 —— 就在这一行的实例上强制补播一次（从对端出发），
+/// 补过即收手，绝不再播第二次。
+static void LKSReplayPendingGesture(void) {
+    if (!NSThread.isMainThread || !gLKSGestureRow || gLKSGestureDone) return;
+    if (gLKSAnimActive) return;
+    if (CACurrentMediaTime() - gLKSGestureTick >= kLKSUserEventTTL) {
+        LKSClearGesture();
+        return;
+    }
+    UISwitch *cur = LKSVisibleSwitchAtRow(gLKSGestureRow);
+    if (!cur || cur.isOn != gLKSGestureToOn) return;
+    gLKSForceReplaySig = gLKSGestureRow;
+    gLKSForceReplayTo = gLKSGestureToOn;
+    gLKSGestureDone = YES;          // 只补一次，防止反复排绘制
+    LKSScheduleSwitch(cur);
+    gLKSForceReplaySig = nil;
+}
+
 /// 3.8.9：表 / 集合视图「布局收尾」这一刻的强制核对。
 ///
 /// 关闭闹钟时 App 会 reload 整表来重排 cell：cell 只是换了位置，它里面
@@ -858,7 +888,10 @@ static void LKSGlideWatchTick(void) {
 /// 动画接回真正占据被点那一行的实例。晚到下一拍（16ms 看门狗）就会先
 /// 提交一帧错误画面 —— 那就是关闭时邻行闪一下的 33ms。
 static void LKSAnimRowSweep(void) {
-    if (!NSThread.isMainThread || !gLKSAnimActive || !gLKSAnimRowSig) return;
+    if (!NSThread.isMainThread) return;
+    // 3.9.0：还没播过动画的手势，在这里兜底补播（见 LKSReplayPendingGesture）。
+    LKSReplayPendingGesture();
+    if (!gLKSAnimActive || !gLKSAnimRowSig) return;
     UISwitch *owner = gLKSAnimOwner;
     if (owner && (!owner.window || !LKSRowSignatureMatches(gLKSAnimRowSig, owner))) {
         LKSStripShiftAnimations(owner);
@@ -2180,6 +2213,8 @@ static void LKSActionValueChanged(UISwitch *sw, __unused SEL selector, __unused 
     // 昼夜琉璃：给玻璃球一次压扁 + 变透的点击反馈。
     LKSPlayPressPulse(sw);
     LKSScheduleSwitch(sw);
+    // 3.9.0：这一下没起播（典型：setOn: 先落位、此刻值又没变）就兜底补播。
+    LKSReplayPendingGesture();
 }
 
 static void LKSEnsureActionTarget(UISwitch *sw, SEL action) {
@@ -2299,6 +2334,9 @@ static void LKSSetOn(UISwitch *sw, SEL selector, BOOL on) {
     // 值没变但 cell 被复用到另一行时，几何变了，照样要重画。
     // 3.8.6：同步绘制；是否播动画由「行级手势」在 LKSDrawSwitch 里判定。
     LKSScheduleSwitch(sw);
+    // 3.9.0：若这一下没能起播动画（时机/行判定没赶上），只要手势还有效
+    // 且被点行已是目标值，立刻在正确的实例上补播一次。
+    LKSReplayPendingGesture();
 }
 
 static void LKSSetOnAnimated(UISwitch *sw, SEL selector, BOOL on, BOOL animated) {
@@ -2323,6 +2361,8 @@ static void LKSSetOnAnimated(UISwitch *sw, SEL selector, BOOL on, BOOL animated)
     if (gOrigSetOnAnimated) gOrigSetOnAnimated(sw, selector, on, NO);
     // 3.8.6：同 LKSSetOn，同步绘制；动画许可由行级手势判定。
     LKSScheduleSwitch(sw);
+    // 3.9.0：同 LKSSetOn，未起播时兜底补播一次。
+    LKSReplayPendingGesture();
 }
 
 /// 2.6.7 血泪教训：私有通道 -[UISwitch setOn:animated:notifyingVisualElement:]
