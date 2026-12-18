@@ -451,14 +451,14 @@ static CAMediaTimingFunction *LKSShiftTiming(void) {
 
 /// 3.8.2：方案 C「果冻拉伸」——全部主题统一用这一套。
 ///
-/// 5.0.0：改成预览页同款的「冲过头再弹回」；经用户两次反馈仍偏快，
-/// 时长先 0.56s → 0.80s → 1.10s，保留同样的过冲与回弹节奏：
+/// 5.0.0：改成预览页同款的「冲过头再弹回」；经用户多轮反馈仍偏快，
+/// 时长 0.56s → 0.80s → 1.10s → 1.55s，保留同样的过冲与回弹节奏：
 /// 先把球滑到终点之外约 13% 处，再轻轻咬回终点（对应预览页
-/// cubic-bezier(.34,1.7,.5,1)）。
-static const CFTimeInterval kLKSGlideDuration = 1.10;
+/// cubic-bezier(.34,1.7,.5,1)）。打开与关闭共用同一条时长，两边同速。
+static const CFTimeInterval kLKSGlideDuration = 1.55;
 
 /// 日蚀沿用同一节奏。
-static const CFTimeInterval kLKSEclipseDuration = 1.10;
+static const CFTimeInterval kLKSEclipseDuration = 1.55;
 
 /// 位移缓动 cubic-bezier(.42, .02, .28, 1)：起步轻、中段顺、收尾柔，
 /// 与预览 HTML 里方案 C 的曲线完全一致。
@@ -1679,6 +1679,126 @@ static CGFloat LKSGhostEndX(LKSTheme theme, BOOL on, BOOL rtl, CGFloat w, CGFloa
     return (on != rtl) ? (w - h / 2.0) : (h / 2.0);
 }
 
+#pragma mark - 5.0.0 浮层跟随（逐帧同步）
+
+/// 5.0.0「一点点」修补：浮层挂在 window 上、用屏幕绝对坐标，列表滚动时
+/// 必须把浮层在同一帧挪到行所在的新位置。上一版只用 16ms 轮询，在 120Hz
+/// 屏上仍会晚 1~2 帧 —— 快滚时肉眼确实看得出浮层比行慢半拍（用户反馈
+/// “还是有一点点”）。现在两路驱动：
+///   · 滚动容器的 contentOffset KVO —— offset 一变立刻重算并提交，与滚动
+///     内容同一帧、零滞后；
+///   · 8ms 定时器兜底 —— 布局变化 / reload / 行高变化也能在两帧内跟上，
+///     并负责超时、行离屏时的收工。
+@interface LKSGhostFollow : NSObject
+- (void)sync;
+- (void)stop;
+@end
+
+static const void *kLKSGhostOffsetCtx = &kLKSGhostOffsetCtx;
+
+@implementation LKSGhostFollow {
+@public
+    __weak CALayer *_ghost;
+    __weak UITableView *_table;
+    __weak UIScrollView *_scroll;
+    __weak id _observed;
+    NSString *_rowIdent;
+    NSInteger _rowTag;
+    BOOL _rowTrackable;
+    BOOL _observing;
+    CGPoint _startOffset;
+    CGRect _startFrame;
+    CFTimeInterval _start;
+    CFTimeInterval _life;
+    BOOL _done;
+    dispatch_source_t _timer;
+}
+
+- (void)sync {
+    if (_done) return;
+    CALayer *g = _ghost;
+    if (!g || !g.superlayer ||
+        CACurrentMediaTime() - _start > _life) {
+        [self stop];
+        return;
+    }
+    CGRect want = _startFrame;
+    if (_table && _rowTrackable) {
+        UITableView *tv = _table;
+        if (!tv || !tv.window) {
+            [self stop];
+            return;
+        }
+        UISwitch *cur = nil;
+        for (UITableViewCell *cell in tv.visibleCells) {
+            UIView *av = cell.accessoryView;
+            if (![av isKindOfClass:[UISwitch class]]) continue;
+            UISwitch *cand = (UISwitch *)av;
+            if (_rowIdent.length > 0) {
+                if ([cand.accessibilityIdentifier isEqualToString:_rowIdent]) {
+                    cur = cand; break;
+                }
+            } else if (cand.tag == _rowTag) {
+                cur = cand; break;
+            }
+        }
+        if (!cur || !cur.window) {
+            // 这一行已经滚出屏幕（或已被别的行完全替代），浮层没有
+            // 可依附的位置，提前收工，绝不压到别的行上。
+            [self stop];
+            return;
+        }
+        want = [cur convertRect:cur.bounds toView:cur.window];
+    } else {
+        UIScrollView *sc = _scroll;
+        if (sc && !sc.window) {
+            [self stop];
+            return;
+        }
+        if (sc) {
+            CGPoint off = sc.contentOffset;
+            want.origin.x -= (off.x - _startOffset.x);
+            want.origin.y -= (off.y - _startOffset.y);
+        }
+    }
+    if (!CGRectEqualToRect(g.frame, want)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        g.frame = want;
+        [CATransaction commit];
+    }
+}
+
+- (void)stop {
+    if (_done) return;
+    _done = YES;
+    CALayer *g = _ghost;
+    if (g && g.superlayer) [g removeFromSuperlayer];
+    id obs = _observed;
+    if (_observing && obs) {
+        [obs removeObserver:self forKeyPath:@"contentOffset"
+                    context:(void *)kLKSGhostOffsetCtx];
+    }
+    _observing = NO;
+    dispatch_source_t t = _timer;
+    _timer = NULL;
+    if (t) dispatch_source_cancel(t);
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object
+                        change:(NSDictionary *)change context:(void *)context {
+    if (context == (void *)kLKSGhostOffsetCtx) {
+        [self sync];
+        return;
+    }
+    [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+}
+
+- (void)dealloc {
+    if (!_done) [self stop];
+}
+@end
+
 static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     if (![NSThread isMainThread]) return;
     if (!gLKSEnabled || gLKSInspection) return;
@@ -1787,23 +1907,11 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
 
     // 播完即焚：连人带层一起从 window 摘掉，绝不残留、绝不串到别的开关。
     //
-    // 5.0.0 视频实证修补：浮层挂在 window 上、用的是屏幕绝对坐标；列表只要
-    // 在这 0.56s 里滚动（惯性、点完手指又划了一下、行高/布局变化），浮层就
-    // 钉在屏幕原处、压到别的行上 —— 画面里像多出一颗开关、几行重影叠在一起。
-    // 这里在动画期间每 16ms 把浮层贴回开关当前所在位置；开关离屏、被释放或
-    // 超时就提前收工。
-    __weak CALayer *weakGhost = ghost;
-    // 只认「被点那一行在滚动内容里的位置」，绝不认 UISwitch 实例自身。
-    // 上一版每 16ms 去读 sw 当前的屏幕坐标，结果宿主一点开关就整表 reload、
-    // 把 UISwitch 实例在行间成对对调（正是 4.0.0 浮层方案要脱离的联动根源），
-    // 浮层就被跟着搬到邻行上去了 —— 点一个、另一个跟着动，联动又回来了。
-    // 现在改为跟随包裹它的 UIScrollView 的 contentOffset 变化：列表滚动时
-    // 浮层随内容一起走，实例被 reload 搬走、复用都影响不到它。
-    // 找到列表容器：设置页每一行都是可定位的（preview 行有唯一
-    // accessibilityIdentifier，全局开关行有固定 tag）。每 16ms 重新按
-    // 「行身份」在 table.visibleCells 里找这一行当前的开关，取其屏幕坐标。
-    // 这样跟着行/列表滚动走，但完全不碰原来那个 UISwitch 实例 —— 宿主
-    // reload 把实例搬到别的行时也搬不走浮层，不会联动。
+    // 只认「被点那一行在滚动内容里的位置」，绝不认 UISwitch 实例自身：
+    // 上一版读 sw 当前坐标，宿主一点开关就整表 reload、把 UISwitch 实例在
+    // 行间成对对调，浮层被跟着搬到邻行 = 联动。现在按「行身份」在
+    // table.visibleCells 里找这一行当前的开关（preview 行有唯一
+    // accessibilityIdentifier，全局开关行有固定 tag），完全不碰原实例。
     UITableView *table = nil;
     UIView *ancestor = sw.superview;
     while (ancestor) {
@@ -1828,81 +1936,40 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     NSInteger rowTag = sw.tag;
     BOOL rowByTag = (rowTag == 0x4C4B53);
     BOOL rowTrackable = (rowIdent.length > 0 || rowByTag);
-    __weak UITableView *weakTable = table;
-    __weak UIScrollView *weakScroll = scroll;
-    CGPoint startOffset = scroll ? scroll.contentOffset : CGPointZero;
     CGRect startFrame = ghost.frame;
     CFTimeInterval ghostStart = CACurrentMediaTime();
     CFTimeInterval ghostLife = glide + 0.08;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)(ghostLife * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        CALayer *g = weakGhost;
-        if (g) [g removeFromSuperlayer];
-    });
-    dispatch_source_t follow = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+
+    LKSGhostFollow *follow = [[LKSGhostFollow alloc] init];
+    follow->_ghost = ghost;
+    follow->_table = table;
+    follow->_scroll = scroll;
+    follow->_rowIdent = [rowIdent copy];
+    follow->_rowTag = rowTag;
+    follow->_rowTrackable = rowTrackable;
+    follow->_startOffset = scroll ? scroll.contentOffset : CGPointZero;
+    follow->_startFrame = startFrame;
+    follow->_start = ghostStart;
+    follow->_life = ghostLife;
+    if (table && rowTrackable) {
+        follow->_observed = table;
+        follow->_observing = YES;
+        [table addObserver:follow forKeyPath:@"contentOffset"
+                   options:0 context:(void *)kLKSGhostOffsetCtx];
+    } else if (scroll) {
+        follow->_observed = scroll;
+        follow->_observing = YES;
+        [scroll addObserver:follow forKeyPath:@"contentOffset"
+                    options:0 context:(void *)kLKSGhostOffsetCtx];
+    }
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
                                                      dispatch_get_main_queue());
-    dispatch_source_set_timer(follow,
-                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_MSEC)),
-                              (uint64_t)(16 * NSEC_PER_MSEC), 2 * NSEC_PER_MSEC);
-    dispatch_source_set_event_handler(follow, ^{
-        CALayer *g = weakGhost;
-        if (!g || !g.superlayer ||
-            CACurrentMediaTime() - ghostStart > ghostLife) {
-            if (g && g.superlayer) [g removeFromSuperlayer];
-            dispatch_source_cancel(follow);
-            return;
-        }
-        CGRect want = startFrame;
-        if (table && rowTrackable) {
-            UITableView *tv = weakTable;
-            if (!tv || !tv.window) {
-                if (g.superlayer) [g removeFromSuperlayer];
-                dispatch_source_cancel(follow);
-                return;
-            }
-            UISwitch *cur = nil;
-            for (UITableViewCell *cell in tv.visibleCells) {
-                UIView *av = cell.accessoryView;
-                if (![av isKindOfClass:[UISwitch class]]) continue;
-                UISwitch *cand = (UISwitch *)av;
-                if (rowIdent.length > 0) {
-                    if ([cand.accessibilityIdentifier isEqualToString:rowIdent]) {
-                        cur = cand; break;
-                    }
-                } else {
-                    if (cand.tag == rowTag) { cur = cand; break; }
-                }
-            }
-            if (!cur || !cur.window) {
-                // 这一行已经滚出屏幕（或已被别的行完全替代），浮层没有
-                // 可依附的位置，提前收工，绝不压到别的行上。
-                if (g.superlayer) [g removeFromSuperlayer];
-                dispatch_source_cancel(follow);
-                return;
-            }
-            want = [cur convertRect:cur.bounds toView:cur.window];
-        } else {
-            UIScrollView *sc = weakScroll;
-            if (sc && !sc.window) {
-                if (g.superlayer) [g removeFromSuperlayer];
-                dispatch_source_cancel(follow);
-                return;
-            }
-            if (sc) {
-                CGPoint off = sc.contentOffset;
-                want.origin.x -= (off.x - startOffset.x);
-                want.origin.y -= (off.y - startOffset.y);
-            }
-        }
-        if (!CGRectEqualToRect(g.frame, want)) {
-            [CATransaction begin];
-            [CATransaction setDisableActions:YES];
-            g.frame = want;
-            [CATransaction commit];
-        }
-    });
-    dispatch_resume(follow);
+    follow->_timer = timer;
+    uint64_t ns8 = (uint64_t)(8 * NSEC_PER_MSEC);
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, (int64_t)ns8),
+                              ns8, 0);
+    dispatch_source_set_event_handler(timer, ^{ [follow sync]; });
+    dispatch_resume(timer);
 }
 
 static void LKSDrawSwitch(UISwitch *sw) {
