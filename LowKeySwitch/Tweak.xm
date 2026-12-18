@@ -861,6 +861,21 @@ static void LKSStartGlideWatch(UISwitch *sw, NSArray *rowSig,
     gLKSGlideTimer = timer;
 }
 
+/// 3.8.8：实例在 reload 里被搬去别的 cell 时，supersview 会变 —— 这里
+/// 同步摘掉它身上的滑动动画（赶在本轮 runloop 提交渲染之前），然后同一个
+/// runloop 里把动画补播到真正占据被点那一行的实例上。
+/// 之前只靠 16ms 看门狗，搬家那一帧还是会把动画的起始画面渲染到邻行，
+/// 用户看到的就是「连动，但是一闪」。
+static void LKSMovedOwnerCheck(UISwitch *sw) {
+    if (gLKSAnimOwner != sw || !gLKSAnimRowSig) return;
+    if (sw.window && LKSRowSignatureMatches(gLKSAnimRowSig, sw)) return;
+    LKSStripShiftAnimations(sw);
+    gLKSAnimOwner = nil;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        LKSGlideWatchTick();
+    });
+}
+
 /// 昼夜琉璃的点击反馈：球被按下去的一瞬间横向撑开、纵向压扁，
 /// 同时掉一点不透明度（玻璃被压薄，透出底下的轨道色），随后回弹。
 /// transform / opacity 是两条独立 keyPath，和 lks.shift 的位移动画
@@ -2146,6 +2161,15 @@ static void LKSEnsureActionTarget(UISwitch *sw, SEL action) {
 
 static void (*gOrigLayoutSubviews)(UISwitch *, SEL);
 static void (*gOrigDidMoveToWindow)(UISwitch *, SEL);
+static void (*gOrigDidMoveToSuperview)(UIView *, SEL);
+
+/// 3.8.8：cell 复用/实例对调时 superview 一定会变。在这里同步判定搬家。
+static void LKSDidMoveToSuperviewHook(UIView *v, SEL selector) {
+    if (gOrigDidMoveToSuperview) gOrigDidMoveToSuperview(v, selector);
+    if (NSThread.isMainThread && [v isKindOfClass:[UISwitch class]]) {
+        LKSMovedOwnerCheck((UISwitch *)v);
+    }
+}
 static void (*gOrigSetOn)(UISwitch *, SEL, BOOL);
 static void (*gOrigSetOnAnimated)(UISwitch *, SEL, BOOL, BOOL);
 static void (*gOrigSetEnabled)(UISwitch *, SEL, BOOL);
@@ -2177,6 +2201,8 @@ static void LKSEndTracking(UIControl *control, SEL selector, UITouch *touch, UIE
 
 static void LKSLayoutSubviews(UISwitch *sw, SEL selector) {
     if (gOrigLayoutSubviews) gOrigLayoutSubviews(sw, selector);
+    // 3.8.8：布局时也顺手核对一次：正在播动画的实例是否还在被点那一行。
+    if (NSThread.isMainThread) LKSMovedOwnerCheck(sw);
     // 1.9.9：只处理真正在 window 上的开关。
     // superview 判据会让 offscreen/复用中的开关也进绘制队列，是卡顿主因。
     if (!NSThread.isMainThread || !sw.window) return;
@@ -2395,6 +2421,8 @@ static void LKSInstallHooks(__unused void *context) {
 
     LKSSetIMP(cls, sel_registerName("didMoveToWindow"),
               (IMP)LKSDidMoveToWindow, (IMP *)&gOrigDidMoveToWindow);
+    LKSSetIMP(cls, sel_registerName("didMoveToSuperview"),
+              (IMP)LKSDidMoveToSuperviewHook, (IMP *)&gOrigDidMoveToSuperview);
     LKSSetIMP(cls, sel_registerName("setOn:"),
               (IMP)LKSSetOn, (IMP *)&gOrigSetOn);
     LKSSetIMP(cls, sel_registerName("setOn:animated:"),
