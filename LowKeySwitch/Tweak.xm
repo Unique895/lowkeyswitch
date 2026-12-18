@@ -641,37 +641,58 @@ static NSString *LKSRowKeyOf(UISwitch *sw) {
 ///     对端补播，慢滑仍然出现在被点的那一行上。
 static const CFTimeInterval kLKSUserEventTTL = 0.45;
 static CFTimeInterval gLKSGestureTick = 0;
-static NSArray *gLKSGestureRow = nil;   // @[ cell 行键 或 @"", 屏幕纵坐标 ]
+static NSArray *gLKSGestureRow = nil;   // @[ cell 行键 或 @"", 屏幕纵坐标, 宿主cell(nonretained) ]
 static BOOL gLKSGestureFromOn = NO;
 static BOOL gLKSGestureToOn = NO;
 static BOOL gLKSGestureDone = NO;
 static char kLKSAnimRowKey;     // 这个实例上正在播的滑动动画属于哪一行
 
-/// 开关此刻在屏幕上的「行」签名：@[ cell 行键, window 纵坐标 ]。
-/// 行键（indexPath）在 reload 前后最可靠；整张表重建、行键拿不到时，
-/// 退而比对纵坐标 —— 同一行两次绘制位置一致（容差 12pt），被搬到
-/// 别行的实例纵坐标差一整行（约 200pt），绝不会误判。
+// 让 LKSDrawSwitch 对「正占据被点那一行的实例」做一次强制补播。
+// 3.9.1：声明前移到手势状态区，供 LKSBeginGesture 在按下瞬间清零，
+// 避免连续点不同行时上一行遗留的补播请求串到本次按下的开关上。
+static NSArray *gLKSForceReplaySig = nil;
+static BOOL gLKSForceReplayTo = NO;
+
+/// 开关此刻在屏幕上的「行」签名：
+///   @[ cell 行键, window 纵坐标, 宿主cell(nonretained) ]。
+/// 首选宿主 cell 指针判同一行（不受 Y 漂移影响）；cell 变了才回退到
+/// 纵坐标（容差 12pt），被搬到别行的实例纵坐标差一整行（约 100pt）。
 static NSArray *LKSRowSignatureOf(UISwitch *sw) {
     NSString *key = LKSRowKeyOf(sw);
     CGFloat midY = -1;
     if (sw.window) {
         midY = CGRectGetMidY([sw convertRect:sw.bounds toView:sw.window]);
     }
-    return @[ key ?: @"", @(midY) ];
+    // 3.9.1：把「开关所在的 cell」也记进行身份。cell 是开关的直接宿主：
+    // 只要它没变，就还是用户点的那一行，与屏幕 Y 漂不漂移无关。
+    // 用 nonretained 值保存，绝不延长 cell 的生命周期。
+    UIView *host = sw.superview;
+    NSValue *hostVal = host ? [NSValue valueWithNonretainedObject:host]
+                            : (id)[NSNull null];
+    return @[ key ?: @"", @(midY), hostVal ];
 }
 
 static BOOL LKSRowSignatureMatches(NSArray *sig, UISwitch *sw) {
-    if (![sig isKindOfClass:NSArray.class] || sig.count != 2) return NO;
-    // 3.9.0：同一行只认「屏幕纵坐标」。
+    if (![sig isKindOfClass:NSArray.class] || sig.count < 2) return NO;
+    // 3.9.1 —— 修复「打开开关没特效、关闭有特效」：
     //
-    // 3.8.9 要求 indexPath 行键与纵坐标同时吻合，结果打开闹钟时
-    // SwiftUI 会先改数据源，indexPathForCell 在那一瞬间会返回另一个
-    // 行号（或者滞后于 cell 内容）——被点那一行的值明明已经切到目标值，
-    // 判定却因行号对不上而失败，首次绘制只能静态落位，之后又不会再有
-    // 第二次绘制，动画这一下就彻底没播（「打开没动态、关闭有」）。
-    // 纵坐标才是「这一行在屏幕上的位置」：行内开关的 y 在开/关前后
-    // 完全不动（实测各行 y 恒定），被搬去相邻行则整整差一行（约 100pt），
-    // 12pt 容差足以区分，且不受 indexPath 刷新时序影响。
+    // 3.9.0 只认屏幕 Y(12pt) 判行。真机逐帧证实：时钟 App 打开闹钟时，
+    // cell 文字由灰变白、列表分组重排，开关的屏幕 Y 会漂移十几 pt；
+    // 16ms 看门狗一发现 Y 对不上就认定「实例被搬走了」，当场把刚起播的
+    // 慢滑动画摘掉 —— 动画刚起步就被砍，观感就是「打开特别快、没特效」。
+    // 关闭时 cell 不重排、Y 稳定，动画才播得完；第 4 行那次 Y 恰好没漂，
+    // 所以双向都正常。根因是「用会漂移的 Y 当行身份」。
+    //
+    // 正解：先看宿主 cell。superview 没变 == 还是同一行，直接判匹配；
+    // 只有实例真的被 reload 搬到另一个 cell（superview 变了）时才回退到
+    // Y / 行键判定。这样既不误摘动画，仍能挡住邻行联动。
+    if (sig.count > 2) {
+        id hv = sig[2];
+        if ([hv isKindOfClass:[NSValue class]]) {
+            UIView *host = [(NSValue *)hv nonretainedObjectValue];
+            if (host && sw.superview == host) return YES;
+        }
+    }
     CGFloat oldY = [sig[1] doubleValue];
     if (sw.window && oldY >= 0) {
         CGFloat midY = CGRectGetMidY([sw convertRect:sw.bounds toView:sw.window]);
@@ -693,6 +714,11 @@ static void LKSClearGesture(void) {
 /// 这时实例还在用户点的那一行上，行身份才是对的。
 static void LKSBeginGesture(UISwitch *sw) {
     if (!NSThread.isMainThread || !sw.window) return;
+    // 3.9.1：按下的一瞬间把上一次遗留的补播请求清掉。连续点不同行时，
+    // 若上一行还没消费掉的 gLKSForceReplaySig 还挂着，本次绘制会把别行的
+    // 补播误套到新按下的这一颗上。手势判定只应认本次按下的这一行。
+    gLKSForceReplaySig = nil;
+    gLKSForceReplayTo = NO;
     gLKSGestureTick = CACurrentMediaTime();
     gLKSGestureRow = LKSRowSignatureOf(sw);
     gLKSGestureFromOn = sw.isOn;
@@ -770,10 +796,6 @@ static CFTimeInterval gLKSAnimStart = 0;
 static CFTimeInterval gLKSAnimDuration = 0;
 static BOOL gLKSAnimActive = NO;
 static dispatch_source_t gLKSGlideTimer = NULL;
-
-// 让 LKSDrawSwitch 对「正占据被点那一行的实例」做一次强制补播
-static NSArray *gLKSForceReplaySig = nil;
-static BOOL gLKSForceReplayTo = NO;
 
 static void LKSStopGlideWatch(void) {
     gLKSAnimActive = NO;
@@ -864,10 +886,23 @@ static void LKSGlideWatchTick(void) {
 /// 补过即收手，绝不再播第二次。
 static void LKSReplayPendingGesture(void) {
     if (!NSThread.isMainThread || !gLKSGestureRow || gLKSGestureDone) return;
-    if (gLKSAnimActive) return;
     if (CACurrentMediaTime() - gLKSGestureTick >= kLKSUserEventTTL) {
         LKSClearGesture();
         return;
+    }
+    // 3.9.1：上一动画还在播时不能一刀切放弃补播。
+    // 若正在播的就是「这一行 + 同一目标值」，说明动画已经落地，把本次
+    // 手势消费掉即可；否则（上一动画属于别的行/反方向）停掉旧看门狗，
+    // 让本次补播拿到干净的播放环境。旧的 `if (gLKSAnimActive) return;`
+    // 会让连续点两个开关时，后一个的补播被前一个的看门狗整个吞掉。
+    if (gLKSAnimActive) {
+        if (gLKSAnimOwner && gLKSAnimOwner.window &&
+            gLKSAnimToOn == gLKSGestureToOn &&
+            LKSRowSignatureMatches(gLKSAnimRowSig, gLKSAnimOwner)) {
+            gLKSGestureDone = YES;   // 动画已在正确行播放
+            return;
+        }
+        LKSStopGlideWatch();
     }
     UISwitch *cur = LKSVisibleSwitchAtRow(gLKSGestureRow);
     if (!cur || cur.isOn != gLKSGestureToOn) return;
