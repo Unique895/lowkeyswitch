@@ -664,8 +664,12 @@ static BOOL LKSRowSignatureMatches(NSArray *sig, UISwitch *sw) {
     if (![sig isKindOfClass:NSArray.class] || sig.count != 2) return NO;
     NSString *oldKey = sig[0];
     NSString *key = LKSRowKeyOf(sw);
-    if (oldKey.length > 0 && key.length > 0) {
-        return [oldKey isEqualToString:key];
+    // 3.8.9：行键与纵坐标必须**同时**吻合。以前是「有行键就只比行键」，
+    // reload 途中 indexPathForCell 可能还返回旧行号（cell 还没换位置，
+    // 但内容已经被配置成另一行），单比行键会把「已经搬到别行」判成同一行，
+    // 动画就留在错的行上闪一帧。两种判据同时成立才算同一行。
+    if (oldKey.length > 0 && key.length > 0 && ![oldKey isEqualToString:key]) {
+        return NO;
     }
     CGFloat oldY = [sig[1] doubleValue];
     if (oldY < 0 || !sw.window) return NO;
@@ -803,6 +807,30 @@ static UISwitch *LKSVisibleSwitchAtRow(NSArray *sig) {
     return nil;
 }
 
+/// 3.8.9：把滑动动画接回「被点那一行」此刻真正占据的实例上。
+/// 找不到（那一行暂时空着）就等下一拍；那一行的值已经不对了（业务改回）
+/// 就收工。成功接手时 LKSDrawSwitch / LKSStartGlideWatch 会把 owner 换成新实例。
+static BOOL LKSRehandoffGlide(void) {
+    if (!gLKSAnimActive || !gLKSAnimRowSig) return NO;
+    UISwitch *cur = LKSVisibleSwitchAtRow(gLKSAnimRowSig);
+    if (!cur) return NO;
+    if (cur.isOn != gLKSAnimToOn) {
+        // 这一行的最终状态已不是用户切到的那个值（业务改回/滚动错位），收工。
+        LKSStopGlideWatch();
+        return NO;
+    }
+    gLKSForceReplaySig = gLKSAnimRowSig;
+    gLKSForceReplayTo = gLKSAnimToOn;
+    LKSScheduleSwitch(cur);
+    gLKSForceReplaySig = nil;
+    if (objc_getAssociatedObject(cur, &kLKSAnimRowKey)) {
+        gLKSAnimOwner = cur;   // 绘制里会重置看门狗，这里只是兜底
+        return YES;
+    }
+    LKSStopGlideWatch();
+    return NO;
+}
+
 static void LKSGlideWatchTick(void) {
     if (!gLKSAnimActive || !gLKSAnimRowSig) return;
     CFTimeInterval now = CACurrentMediaTime();
@@ -817,23 +845,27 @@ static void LKSGlideWatchTick(void) {
         gLKSAnimOwner = nil;
     }
     if (gLKSAnimOwner) return;   // 还在被点的那一行，正常播放中
-    // 动画的「家」空了：找出此刻占据被点那一行的实例，让它补播。
-    UISwitch *cur = LKSVisibleSwitchAtRow(gLKSAnimRowSig);
-    if (!cur) return;
-    if (cur.isOn != gLKSAnimToOn) {
-        // 这一行的最终状态已不是用户切到的那个值（业务改回/滚动错位），收工。
-        LKSStopGlideWatch();
-        return;
+    LKSRehandoffGlide();
+}
+
+/// 3.8.9：表 / 集合视图「布局收尾」这一刻的强制核对。
+///
+/// 关闭闹钟时 App 会 reload 整表来重排 cell：cell 只是换了位置，它里面
+/// 的 UISwitch bounds 不变、superview 也不变 —— didMoveToSuperview 和
+/// UISwitch 自己的 layoutSubviews 都不会触发，只有表视图的 layoutSubviews
+/// 会跑。而这一刻正好是「cell 已搬完、画面还没提交渲染」的最后一个同步
+/// 时机：在这里把还留在旧行（已被搬走）的实例的动画就地摘掉，并同步把
+/// 动画接回真正占据被点那一行的实例。晚到下一拍（16ms 看门狗）就会先
+/// 提交一帧错误画面 —— 那就是关闭时邻行闪一下的 33ms。
+static void LKSAnimRowSweep(void) {
+    if (!NSThread.isMainThread || !gLKSAnimActive || !gLKSAnimRowSig) return;
+    UISwitch *owner = gLKSAnimOwner;
+    if (owner && (!owner.window || !LKSRowSignatureMatches(gLKSAnimRowSig, owner))) {
+        LKSStripShiftAnimations(owner);
+        gLKSAnimOwner = nil;
     }
-    gLKSForceReplaySig = gLKSAnimRowSig;
-    gLKSForceReplayTo = gLKSAnimToOn;
-    LKSScheduleSwitch(cur);
-    gLKSForceReplaySig = nil;
-    if (objc_getAssociatedObject(cur, &kLKSAnimRowKey)) {
-        gLKSAnimOwner = cur;   // 绘制里会重置看门狗，这里只是兜底
-    } else {
-        LKSStopGlideWatch();
-    }
+    if (gLKSAnimOwner) return;
+    LKSRehandoffGlide();
 }
 
 static void LKSStartGlideWatch(UISwitch *sw, NSArray *rowSig,
@@ -2170,6 +2202,20 @@ static void LKSDidMoveToSuperviewHook(UIView *v, SEL selector) {
         LKSMovedOwnerCheck((UISwitch *)v);
     }
 }
+
+/// 3.8.9：表 / 集合视图布局收尾（cell 换位之后的最后一个同步时机）。
+static void (*gOrigTableLayoutSubviews)(UIView *, SEL);
+static void (*gOrigCollLayoutSubviews)(UIView *, SEL);
+
+static void LKSTableLayoutSubviews(UIView *v, SEL selector) {
+    if (gOrigTableLayoutSubviews) gOrigTableLayoutSubviews(v, selector);
+    LKSAnimRowSweep();
+}
+
+static void LKSCollLayoutSubviews(UIView *v, SEL selector) {
+    if (gOrigCollLayoutSubviews) gOrigCollLayoutSubviews(v, selector);
+    LKSAnimRowSweep();
+}
 static void (*gOrigSetOn)(UISwitch *, SEL, BOOL);
 static void (*gOrigSetOnAnimated)(UISwitch *, SEL, BOOL, BOOL);
 static void (*gOrigSetEnabled)(UISwitch *, SEL, BOOL);
@@ -2436,6 +2482,20 @@ static void LKSInstallHooks(__unused void *context) {
     // setOn:animated:notifyingVisualElement:，把 BOOL 参数当 id 交给 ARC，
     // 一个 objc_retain(0x1) 让所有带开关的 App 全部闪退。
     // 现在只挂 5 个公开方法 + 1 个自己加的 selector，全部签名确定。
+
+    // 3.8.9：表 / 集合视图的布局收尾钩子（见 LKSAnimRowSweep 的注释）。
+    // 只多加两个公开类的公开方法，回调里 gLKSAnimActive 为假时一行就返回。
+    // 取不到类就跳过，16ms 看门狗仍在兜底。
+    Class tableCls = objc_getClass("UITableView");
+    if (tableCls) {
+        LKSSetIMP(tableCls, sel_registerName("layoutSubviews"),
+                  (IMP)LKSTableLayoutSubviews, (IMP *)&gOrigTableLayoutSubviews);
+    }
+    Class collCls = objc_getClass("UICollectionView");
+    if (collCls) {
+        LKSSetIMP(collCls, sel_registerName("layoutSubviews"),
+                  (IMP)LKSCollLayoutSubviews, (IMP *)&gOrigCollLayoutSubviews);
+    }
 
     // 2 = hook 全部装完（含 valueChanged target）。
     LKSReportStage(2, 0, -1);
