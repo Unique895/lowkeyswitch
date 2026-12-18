@@ -738,6 +738,129 @@ static void LKSStripShiftAnimations(UISwitch *sw) {
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
+/// 3.8.7：动画看门狗 —— 让滑动只认「屏幕行」，绝不跟实例走。
+///
+/// 真机录屏逐帧量取后确认的机制：点第 2 行的开关，UISwitch 在第 2 行
+/// 起播慢滑；但 App 紧接着 reload，把「被点的那个 UISwitch 实例」整颗
+/// 搬到第 1 行的 cell 上，挂在 layer 上的 CA 动画跟着实例跑到第 1 行
+/// 继续播 —— 用户看到的就是「点一个、旁边那个也在滑」。
+/// 3.8.6 只在「这个实例下一次被重画」时摘动画，可搬过去之后状态、尺寸
+/// 都没变，指纹一致直接短路，根本不会再画，动画就一直播完了。
+///
+/// 所以这里加一个只在动画期间运行的 16ms 看门狗：
+///   · 实例离开被点的那一行 → 立刻摘掉它身上的动画，就地落位；
+///   · 同时找出此刻占据那一行的实例，让它在正确的行上从对端补播一次；
+///   · 时长结束自动停表。
+static void LKSScheduleSwitch(UISwitch *sw);
+
+static NSArray *gLKSAnimRowSig = nil;   // 被点那一行的签名
+static BOOL gLKSAnimToOn = NO;          // 用户把它切到 ON 还是 OFF
+static UISwitch *gLKSAnimOwner = nil;   // 此刻正在播动画的实例（弱引用）
+static CFTimeInterval gLKSAnimStart = 0;
+static CFTimeInterval gLKSAnimDuration = 0;
+static BOOL gLKSAnimActive = NO;
+static dispatch_source_t gLKSGlideTimer = NULL;
+
+// 让 LKSDrawSwitch 对「正占据被点那一行的实例」做一次强制补播
+static NSArray *gLKSForceReplaySig = nil;
+static BOOL gLKSForceReplayTo = NO;
+
+static void LKSStopGlideWatch(void) {
+    gLKSAnimActive = NO;
+    gLKSAnimOwner = nil;
+    gLKSAnimRowSig = nil;
+    gLKSForceReplaySig = nil;
+    if (gLKSGlideTimer) {
+        dispatch_source_cancel(gLKSGlideTimer);
+        gLKSGlideTimer = NULL;
+    }
+}
+
+static void LKSCollectSwitches(UIView *v, NSMutableArray *out, int depth) {
+    if (!v || depth > 12) return;
+    if ([v isKindOfClass:[UISwitch class]]) {
+        [out addObject:v];
+        return;
+    }
+    for (UIView *sub in v.subviews) LKSCollectSwitches(sub, out, depth + 1);
+}
+
+static UISwitch *LKSVisibleSwitchAtRow(NSArray *sig) {
+    if (!sig) return nil;
+    if (gLKSVisible) {
+        for (UISwitch *s in gLKSVisible.allObjects) {
+            if (s.window && LKSRowSignatureMatches(sig, s)) return s;
+        }
+    }
+    // 兜底：reload 期间 cell 可能短暂离开 window，弱表里被移掉了，直接扫窗口。
+    NSMutableArray *all = [NSMutableArray array];
+    for (UIWindow *win in UIApplication.sharedApplication.windows) {
+        LKSCollectSwitches(win, all, 0);
+    }
+    for (UISwitch *s in all) {
+        if (s.window && LKSRowSignatureMatches(sig, s)) return s;
+    }
+    return nil;
+}
+
+static void LKSGlideWatchTick(void) {
+    if (!gLKSAnimActive || !gLKSAnimRowSig) return;
+    CFTimeInterval now = CACurrentMediaTime();
+    if (now - gLKSAnimStart > gLKSAnimDuration + 0.15) {
+        LKSStopGlideWatch();
+        return;
+    }
+    UISwitch *owner = gLKSAnimOwner;
+    if (owner && (!owner.window || !LKSRowSignatureMatches(gLKSAnimRowSig, owner))) {
+        // 实例被 reload 搬到别行了：它身上的动画必须就地抹掉（模型值已是终态）。
+        LKSStripShiftAnimations(owner);
+        gLKSAnimOwner = nil;
+    }
+    if (gLKSAnimOwner) return;   // 还在被点的那一行，正常播放中
+    // 动画的「家」空了：找出此刻占据被点那一行的实例，让它补播。
+    UISwitch *cur = LKSVisibleSwitchAtRow(gLKSAnimRowSig);
+    if (!cur) return;
+    if (cur.isOn != gLKSAnimToOn) {
+        // 这一行的最终状态已不是用户切到的那个值（业务改回/滚动错位），收工。
+        LKSStopGlideWatch();
+        return;
+    }
+    gLKSForceReplaySig = gLKSAnimRowSig;
+    gLKSForceReplayTo = gLKSAnimToOn;
+    LKSScheduleSwitch(cur);
+    gLKSForceReplaySig = nil;
+    if (objc_getAssociatedObject(cur, &kLKSAnimRowKey)) {
+        gLKSAnimOwner = cur;   // 绘制里会重置看门狗，这里只是兜底
+    } else {
+        LKSStopGlideWatch();
+    }
+}
+
+static void LKSStartGlideWatch(UISwitch *sw, NSArray *rowSig,
+                               BOOL toOn, CFTimeInterval dur) {
+    if (!rowSig) return;
+    gLKSAnimActive = YES;
+    gLKSAnimOwner = sw;
+    gLKSAnimRowSig = rowSig;
+    gLKSAnimToOn = toOn;
+    gLKSAnimStart = CACurrentMediaTime();
+    gLKSAnimDuration = dur;
+    if (gLKSGlideTimer) {
+        dispatch_source_cancel(gLKSGlideTimer);
+        gLKSGlideTimer = NULL;
+    }
+    dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                    dispatch_get_main_queue());
+    dispatch_source_set_timer(timer,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_MSEC)),
+                              (uint64_t)(16 * NSEC_PER_MSEC), 2 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(timer, ^{
+        LKSGlideWatchTick();
+    });
+    dispatch_resume(timer);
+    gLKSGlideTimer = timer;
+}
+
 /// 昼夜琉璃的点击反馈：球被按下去的一瞬间横向撑开、纵向压扁，
 /// 同时掉一点不透明度（玻璃被压薄，透出底下的轨道色），随后回弹。
 /// transform / opacity 是两条独立 keyPath，和 lks.shift 的位移动画
@@ -1459,6 +1582,15 @@ static void LKSDrawSwitch(UISwitch *sw) {
     // 3.8.6：这一次绘制有没有资格播滑动动画 —— 只认「用户按下时那条行」。
     // 没有手势记录时（滚动、复用、程序改值）立刻返回 NO，不进字符串拼接。
     BOOL userTouched = LKSGestureAllows(sw, on);
+    // 3.8.7：实例对调后的补播请求（看门狗发起）。只认「正占据被点那一行」
+    // 且目标值吻合的那一颗，用一次即清。
+    BOOL forcedByHandoff = NO;
+    if (!userTouched && gLKSForceReplaySig && gLKSForceReplayTo == on &&
+        LKSRowSignatureMatches(gLKSForceReplaySig, sw)) {
+        gLKSForceReplaySig = nil;
+        userTouched = YES;
+        forcedByHandoff = YES;
+    }
     BOOL forceReplay = NO;
     if (sameGeometry && prev && prev.unsignedIntegerValue == fingerprint) {
         if (!userTouched) {
@@ -1476,6 +1608,7 @@ static void LKSDrawSwitch(UISwitch *sw) {
         // 才发 valueChanged）：强制从对端补播一次慢滑，观感仍留在被点的行。
         forceReplay = YES;
     }
+    if (forcedByHandoff) forceReplay = YES;
 
     UIImage *offTrack = [LKSThemeRenderer trackImageForTheme:theme on:NO  rtl:rtl];
     UIImage *onTrack  = [LKSThemeRenderer trackImageForTheme:theme on:YES rtl:rtl];
@@ -1802,6 +1935,9 @@ static void LKSDrawSwitch(UISwitch *sw) {
         if (animRow) {
             objc_setAssociatedObject(sw, &kLKSAnimRowKey, animRow,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            // 3.8.7：起播看门狗。实例若被 reload 搬去别行，16ms 内摘掉；
+            // 被点那一行由新实例接管时，在这里（或看门狗里）补播。
+            LKSStartGlideWatch(sw, animRow, on, glide);
         }
         gLKSGestureDone = YES;
         // 按压脉冲（昼夜琉璃）也挂在 transform 上，先摘掉免得和果冻抢占同一条 keyPath。
@@ -1825,6 +1961,8 @@ static void LKSDrawSwitch(UISwitch *sw) {
             objc_setAssociatedObject(sw, &kLKSAnimRowKey, nil,
                                      OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        // 3.8.7：正在播动画的实例被静态重画了（动画已被摘掉），看门狗收工。
+        if (gLKSAnimOwner == sw) LKSStopGlideWatch();
     }
     LKSUpdateSharinganTomoe(knob, theme, side, haveTexture);
     LKSUpdateCelestialEffects(knob, theme, side, haveTexture, on);
