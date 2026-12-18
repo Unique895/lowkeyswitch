@@ -1834,13 +1834,46 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     [CATransaction commit];
 
     // 播完即焚：连人带层一起从 window 摘掉，绝不残留、绝不串到别的开关。
+    //
+    // 5.0.0 视频实证修补：浮层挂在 window 上、用的是屏幕绝对坐标；列表只要
+    // 在这 0.56s 里滚动（惯性、点完手指又划了一下、行高/布局变化），浮层就
+    // 钉在屏幕原处、压到别的行上 —— 画面里像多出一颗开关、几行重影叠在一起。
+    // 这里在动画期间每 16ms 把浮层贴回开关当前所在位置；开关离屏、被释放或
+    // 超时就提前收工。
     __weak CALayer *weakGhost = ghost;
+    __weak UISwitch *weakSw = sw;
+    CFTimeInterval ghostStart = CACurrentMediaTime();
+    CFTimeInterval ghostLife = glide + 0.08;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
-                                 (int64_t)((glide + 0.08) * NSEC_PER_SEC)),
+                                 (int64_t)(ghostLife * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         CALayer *g = weakGhost;
         if (g) [g removeFromSuperlayer];
     });
+    dispatch_source_t follow = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                                     dispatch_get_main_queue());
+    dispatch_source_set_timer(follow,
+                              dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_MSEC)),
+                              (uint64_t)(16 * NSEC_PER_MSEC), 2 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(follow, ^{
+        CALayer *g = weakGhost;
+        UISwitch *s = weakSw;
+        if (!g || !g.superlayer || !s || !s.window ||
+            CACurrentMediaTime() - ghostStart > ghostLife ||
+            (previewTheme != NSIntegerMin && LKSPreviewThemeFor(s) != previewTheme)) {
+            if (g && g.superlayer) [g removeFromSuperlayer];
+            dispatch_source_cancel(follow);
+            return;
+        }
+        CGRect want = [s convertRect:s.bounds toView:s.window];
+        if (!CGRectEqualToRect(g.frame, want)) {
+            [CATransaction begin];
+            [CATransaction setDisableActions:YES];
+            g.frame = want;
+            [CATransaction commit];
+        }
+    });
+    dispatch_resume(follow);
 }
 
 static void LKSDrawSwitch(UISwitch *sw) {
