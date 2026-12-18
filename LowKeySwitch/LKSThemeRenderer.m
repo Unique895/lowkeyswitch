@@ -16,6 +16,7 @@
 //
 
 #import "LKSThemeRenderer.h"
+#import "LKSThemeFX.h"
 #import <os/lock.h>
 #import <dispatch/dispatch.h>
 #import <math.h>
@@ -37,6 +38,9 @@ static const CGFloat kLKSScale = 4.0;
 static NSMutableDictionary<NSNumber *, UIImage *> *gLKSTrack;
 static NSMutableDictionary<NSNumber *, UIImage *> *gLKSKnob;
 static NSMutableDictionary<NSNumber *, UIImage *> *gLKSPreview;
+/// 清晰条纹切换动画专用素材（裸轨道 + 单条白条），不进主题注册表。
+static NSMutableDictionary<NSNumber *, UIImage *> *gLKSStripeBare;
+static NSMutableDictionary<NSNumber *, UIImage *> *gLKSStripeBar;
 
 /// 缓存锁：后台线程预热写入，主线程读取。
 static os_unfair_lock gLKSCacheLock = OS_UNFAIR_LOCK_INIT;
@@ -435,6 +439,35 @@ static void LKSDrawCelestialTrack(CGContextRef ctx, CGRect rect, BOOL on) {
     // 这层高光只会变成划线，两态都去掉。
 }
 
+// 清晰条纹：三条白色圆角横条,按素材视频,长度自上而下递增 —— 上短、中中、下长。
+// 起点对齐滑块边缘(2.8.0 起球径 31*0.90=27.9 单位,视觉直径约 25.6),
+// 并留出一点余量,避免球边缘的抗锯齿把条纹根部吃掉。
+//   关态球心 x=15.5,右缘 28.28 —— 条纹从 x≈29.0 向右生长;
+//   开态球心 x=35.5,左缘 22.72 —— 条纹右端 x≈22.0,向左生长。
+static const CGFloat kLKSStripeBarY[3]   = { 10.0, 15.5, 21.0 };
+static const CGFloat kLKSStripeBarLen[3] = { 8.0, 13.0, 18.0 };  // 上短 → 中中 → 下长
+static const CGFloat kLKSStripeBarH      = 2.0;
+
+/// 2.8.0：换成参考图的鼠尾草绿 —— 开态 #ACB3A7 系，关态压深两档。
+/// 两态依旧一眼能分出开合，但都不再是高饱和色；原来关态是石墨灰，
+/// 现在改成灰绿，和球上的灰绿环是同一套色。
+static void LKSStripeBase(CGContextRef ctx, CGRect rect, BOOL on) {
+    LKSVerticalGradient(ctx, rect, on ? 0xBDC3B8 : 0x92998E,
+                             on ? 0xACB3A7 : 0x858C81);
+}
+
+/// 单条白条（圆角横条）；调用方负责 shadow / 填充色。
+static void LKSAddStripeBar(CGContextRef ctx, BOOL on, int i) {
+    CGFloat y = kLKSStripeBarY[i] - kLKSStripeBarH / 2.0;
+    CGRect bar = on
+        ? CGRectMake(22.0 - kLKSStripeBarLen[i], y, kLKSStripeBarLen[i], kLKSStripeBarH)   // 开态:右端贴球左缘
+        : CGRectMake(29.0, y, kLKSStripeBarLen[i], kLKSStripeBarH);                        // 关态:左端贴球右缘
+    UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:bar
+                                                cornerRadius:kLKSStripeBarH / 2.0];
+    CGContextAddPath(ctx, p.CGPath);
+    CGContextFillPath(ctx);
+}
+
 static void LKSDrawStripeTrack(CGContextRef ctx, CGRect rect, BOOL on) {
 #if defined(LKS_REGISTRY_ONLY)
     // 设置面板只读注册表（数量 / 名称 / 配色 / 比例），从不渲染纹理。
@@ -442,31 +475,11 @@ static void LKSDrawStripeTrack(CGContextRef ctx, CGRect rect, BOOL on) {
     // 表里的函数指针依旧有效，行为与完整版完全一致。
     return;
 #endif
-    // 2.8.0：换成参考图的鼠尾草绿 —— 开态 #ACB3A7 系，关态压深两档。
-    // 两态依旧一眼能分出开合，但都不再是高饱和色；原来关态是石墨灰，
-    // 现在改成灰绿，和球上的灰绿环是同一套色。
-    LKSVerticalGradient(ctx, rect, on ? 0xBDC3B8 : 0x92998E,
-                             on ? 0xACB3A7 : 0x858C81);
-    // 三条白色圆角横条:按素材视频,长度自上而下递增 —— 上短、中中、下长。
-    // 起点对齐滑块边缘(2.8.0 起球径 31*0.90=27.9 单位,视觉直径约 25.6),
-    // 并留出一点余量,避免球边缘的抗锯齿把条纹根部吃掉。
-    //   关态球心 x=15.5,右缘 28.28 —— 条纹从 x≈29.0 向右生长;
-    //   开态球心 x=35.5,左缘 22.72 —— 条纹右端 x≈22.0,向左生长。
+    LKSStripeBase(ctx, rect, on);
     CGContextSaveGState(ctx);
     CGContextSetShadowWithColor(ctx, CGSizeMake(0, 0.5), 0.9, LKSColor(0x000000, 0.12).CGColor);
     CGContextSetFillColorWithColor(ctx, LKSColor(0xFAFAFA, 0.98).CGColor);
-    CGFloat ys[3]   = { 10.0, 15.5, 21.0 };
-    CGFloat lens[3] = { 8.0, 13.0, 18.0 };  // 上短 → 中中 → 下长
-    CGFloat h = 2.0;
-    for (int i = 0; i < 3; i++) {
-        CGFloat y = ys[i] - h / 2.0;
-        CGRect bar = on
-            ? CGRectMake(22.0 - lens[i], y, lens[i], h)   // 开态:右端贴球左缘
-            : CGRectMake(29.0, y, lens[i], h);            // 关态:左端贴球右缘
-        UIBezierPath *p = [UIBezierPath bezierPathWithRoundedRect:bar cornerRadius:h / 2.0];
-        CGContextAddPath(ctx, p.CGPath);
-        CGContextFillPath(ctx);
-    }
+    for (int i = 0; i < 3; i++) LKSAddStripeBar(ctx, on, i);
     CGContextRestoreGState(ctx);
 }
 
@@ -3759,7 +3772,7 @@ static const LKSThemeEntry kLKSThemeTable[] = {
     { .ident = LKSThemeCelestial, .name = "日月星辰",
       .summary = "深蓝夜空与暖金光环，安静而温柔",
       .accentRGB = 0x4C93FF, .offRGB = 0x1C1F3B, .onRGB = 0x3B4A8A,
-      .knobScale = 0.82,
+      .knobScale = 0.984,
       .hasShadow = YES, .shadowY = 0.9, .shadowBlur = 1.9,
       .shadowAlpha = 0.34, .shadowRGB = 0x000000,
       .baseAlpha = 1.0,
@@ -3788,7 +3801,7 @@ static const LKSThemeEntry kLKSThemeTable[] = {
     { .ident = LKSThemeWhale, .name = "鲸鱼",
       .summary = "深海蓝与跃出水面小鲸鱼",
       .accentRGB = 0x087E9B, .offRGB = 0xC4E3EB, .onRGB = 0x086B8C,
-      .knobScale = 0.82,
+      .knobScale = 0.984,
       .hasShadow = YES, .shadowY = 0.9, .shadowBlur = 1.9,
       .shadowAlpha = 0.34, .shadowRGB = 0x000000,
       .baseAlpha = 1.0,
@@ -3843,7 +3856,7 @@ static const LKSThemeEntry kLKSThemeTable[] = {
     { .ident = LKSThemeWhaleSong, .name = "星海鲸歌",
       .summary = "星空落在鲸背上，绿意随潮汐亮起",
       .accentRGB = 0xB2B9AD, .offRGB = 0xF4F5F4, .onRGB = 0xB2B9AD,
-      .knobScale = 0.86,
+      .knobScale = 0.984,
       .hasShadow = YES, .shadowY = 0.65, .shadowBlur = 1.8,
       .shadowAlpha = 0.26, .shadowRGB = 0x0A3A1C,
       .baseAlpha = 1.0,
@@ -4074,6 +4087,11 @@ static const LKSThemeEntry *LKSThemeEntryFor(NSInteger theme) {
 }
 
 static UIImage *LKSMakeTrack(LKSTheme theme, BOOL on, BOOL rtl) {
+    // 5.1.0：三主题（日月星辰 / 鲸鱼 / 星海鲸歌）改用离线渲染的整幅底图，
+    // 与预览页逐像素一致；会动的元素作为精灵在注入层叠加（LKSThemeFX）。
+    if (LKSFXThemeUsesAssets(theme)) {
+        return LKSFXSceneBaseImage(theme, on, rtl);
+    }
     const LKSThemeEntry *entry = LKSThemeEntryFor(theme);
     if (!entry || !entry->drawTrack) return nil;
     // 1.9.0：opaque 改成 NO。轨道现在要按胶囊圆角裁切，圆角之外必须
@@ -4101,6 +4119,10 @@ static UIImage *LKSMakeTrack(LKSTheme theme, BOOL on, BOOL rtl) {
 }
 
 static UIImage *LKSMakeKnob(LKSTheme theme, BOOL on) {
+    // 5.1.0：三主题的新滑块（球面高光/内阴影/外发光全部烘焙进贴图）。
+    if (LKSFXThemeUsesAssets(theme)) {
+        return LKSFXKnobImage(theme, on);
+    }
     const LKSThemeEntry *entry = LKSThemeEntryFor(theme);
     if (!entry || !entry->drawKnob) return nil;
     return LKSRenderImage(kLKSKnobSize, NO, kLKSScale, ^(CGContextRef ctx) {
@@ -4192,6 +4214,8 @@ static UIBezierPath *LKSGlassTomoePath24(void) {
     gLKSTrack   = [NSMutableDictionary dictionary];
     gLKSKnob    = [NSMutableDictionary dictionary];
     gLKSPreview = [NSMutableDictionary dictionary];
+    gLKSStripeBare = [NSMutableDictionary dictionary];
+    gLKSStripeBar  = [NSMutableDictionary dictionary];
 }
 
 + (void)setNeonLightAppearance:(BOOL)light {
@@ -4345,6 +4369,73 @@ static UIBezierPath *LKSGlassTomoePath24(void) {
     return image;
 }
 
+/// 清晰条纹：不带三条白条的裸轨道底图（51 x 31 pt，胶囊圆角烘焙在图里）。
+/// 只给切换浮层动画用：浮层把白条拆成三个独立图层，按 1→2→3 依次显形；
+/// 真开关的静态纹理仍用烘焙了白条的 trackImageForTheme，两者同一套底色。
++ (nullable UIImage *)stripeBareTrackImageForOn:(BOOL)on rtl:(BOOL)rtl {
+    NSNumber *key = @((on ? 2 : 0) + (rtl ? 1 : 0));
+    os_unfair_lock_lock(&gLKSCacheLock);
+    UIImage *image = gLKSStripeBare[key];
+    os_unfair_lock_unlock(&gLKSCacheLock);
+    if (image) return image;
+
+    image = LKSRenderImage(kLKSTrackSize, NO, kLKSScale, ^(CGContextRef ctx) {
+        CGRect rect = CGRectMake(0, 0, kLKSTrackSize.width, kLKSTrackSize.height);
+        if (rtl) {
+            CGContextTranslateCTM(ctx, kLKSTrackSize.width, 0);
+            CGContextScaleCTM(ctx, -1, 1);
+        }
+        UIBezierPath *capsule =
+            [UIBezierPath bezierPathWithRoundedRect:rect
+                                       cornerRadius:kLKSTrackSize.height / 2.0];
+        CGContextSaveGState(ctx);
+        [capsule addClip];
+        LKSStripeBase(ctx, rect, on);
+        CGContextRestoreGState(ctx);
+    });
+    if (!image) return nil;
+
+    os_unfair_lock_lock(&gLKSCacheLock);
+    UIImage *cached = gLKSStripeBare[key];
+    if (!cached) gLKSStripeBare[key] = image;
+    else image = cached;
+    os_unfair_lock_unlock(&gLKSCacheLock);
+    return image;
+}
+
+/// 清晰条纹：单条白条贴图（index 0/1/2 = 上短 / 中中 / 下长，51 x 31 全幅透明底）。
+/// 与轨道同尺寸、同一坐标系，浮层直接把 frame 设成轨道大小即可对齐；
+/// 几何与 LKSDrawStripeTrack 里的三条白条逐点一致（含投影）。
++ (nullable UIImage *)stripeBarImageAtIndex:(NSInteger)index on:(BOOL)on rtl:(BOOL)rtl {
+    if (index < 0 || index > 2) return nil;
+    NSNumber *key = @(index * 4 + (on ? 2 : 0) + (rtl ? 1 : 0));
+    os_unfair_lock_lock(&gLKSCacheLock);
+    UIImage *image = gLKSStripeBar[key];
+    os_unfair_lock_unlock(&gLKSCacheLock);
+    if (image) return image;
+
+    image = LKSRenderImage(kLKSTrackSize, NO, kLKSScale, ^(CGContextRef ctx) {
+        if (rtl) {
+            CGContextTranslateCTM(ctx, kLKSTrackSize.width, 0);
+            CGContextScaleCTM(ctx, -1, 1);
+        }
+        CGContextSaveGState(ctx);
+        CGContextSetShadowWithColor(ctx, CGSizeMake(0, 0.5), 0.9,
+                                    LKSColor(0x000000, 0.12).CGColor);
+        CGContextSetFillColorWithColor(ctx, LKSColor(0xFAFAFA, 0.98).CGColor);
+        LKSAddStripeBar(ctx, on, (int)index);
+        CGContextRestoreGState(ctx);
+    });
+    if (!image) return nil;
+
+    os_unfair_lock_lock(&gLKSCacheLock);
+    UIImage *cached = gLKSStripeBar[key];
+    if (!cached) gLKSStripeBar[key] = image;
+    else image = cached;
+    os_unfair_lock_unlock(&gLKSCacheLock);
+    return image;
+}
+
 + (UIImage *)knobImageForTheme:(LKSTheme)theme on:(BOOL)on {
     if (![self isValidTheme:theme]) return nil;
     NSNumber *key = @(theme * 2 + (on ? 1 : 0));
@@ -4367,6 +4458,9 @@ static UIBezierPath *LKSGlassTomoePath24(void) {
 
 + (void)prewarmTheme:(LKSTheme)theme {
     if (![self isValidTheme:theme]) return;
+    // 5.1.0：三主题的贴图组（6 幕底图 + 全部精灵 + 滑块）一次解码好，
+    // 主线程第一次挂上时不再现场解 PNG。
+    if (LKSFXThemeUsesAssets(theme)) LKSFXPreheat(theme);
     for (NSUInteger on = 0; on < 2; on++) {
         for (NSUInteger rtl = 0; rtl < 2; rtl++) {
             [self trackImageForTheme:theme on:(on != 0) rtl:(rtl != 0)];
@@ -4552,6 +4646,8 @@ static UIBezierPath *LKSGlassTomoePath24(void) {
     [gLKSTrack removeAllObjects];
     [gLKSKnob removeAllObjects];
     [gLKSPreview removeAllObjects];
+    [gLKSStripeBare removeAllObjects];
+    [gLKSStripeBar removeAllObjects];
     os_unfair_lock_unlock(&gLKSCacheLock);
 }
 
