@@ -485,6 +485,41 @@ static CAMediaTimingFunction *LKSShiftTiming(void) {
     return fn;
 }
 
+/// 3.8.0：所有主题的滑块都改成「慢慢滑过去」。
+///
+/// 以前只有碗中星野（1.05s 果冻）和晴雨凝珠（0.62s Q 弹）有过渡，其余主题
+/// 一点就硬切 —— 用户反馈「开关都有动画过程」，这里统一成一条对称缓入缓出
+/// 的慢滑：起步慢、中段顺、收尾再慢下来，和日蚀预览里那条 1.5s 曲线同一
+/// 种手感（按真机 51pt 的尺寸缩到 0.75s）。
+static const CFTimeInterval kLKSGlideDuration = 0.75;
+
+/// 日蚀专用：圆环比普通主题多滑一点点（0.95s），让「环从月亮滑到太阳」
+/// 的日蚀过程看得清楚。再长会像卡住，再短就只剩硬滑。
+static const CFTimeInterval kLKSEclipseDuration = 0.95;
+
+/// 缓入缓出对称曲线 cubic-bezier(.37, 0, .63, 1)：和预览 HTML 里
+/// 圆环滑行的曲线完全一致，中段线性、两端柔顺。
+static CAMediaTimingFunction *LKSGlideTiming(void) {
+    static CAMediaTimingFunction *fn;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        fn = [CAMediaTimingFunction functionWithControlPoints:0.37 :0.0 :0.63 :1.0];
+    });
+    return fn;
+}
+
+/// 通用慢滑位移：一条对称 ease-in-out 的 position 动画。
+static CABasicAnimation *LKSGlideShiftAnimation(CGPoint from, CGPoint to,
+                                                CFTimeInterval duration) {
+    CABasicAnimation *shift =
+        [CABasicAnimation animationWithKeyPath:@"position"];
+    shift.fromValue = [NSValue valueWithCGPoint:from];
+    shift.toValue = [NSValue valueWithCGPoint:to];
+    shift.duration = duration;
+    shift.timingFunction = LKSGlideTiming();
+    return shift;
+}
+
 #pragma mark - 点击反馈：玻璃球压扁 + 变透（仅昼夜琉璃）
 
 /// 一次按压脉冲的时长。按下 0.09 ~ 0.12s 压到位，剩下时间回弹。
@@ -1501,9 +1536,12 @@ static void LKSDrawSwitch(UISwitch *sw) {
     // 再弹回来、最后长尾吸附」，就算极端情况下这一下动画串到相邻一行，
     // 那一行也只是弹一下，不会出现「球按别的行的方向滑走」那种错乱。
     // 其它主题继续直接落位，保持 3.3.0 之前验证过的观感。
-    BOOL animateShift = ((theme == LKSThemePikaBowl ||
-                          theme == LKSThemeGlassWeather) &&
-                         userTouched && sameGeometry);
+    // 3.8.0：所有主题都允许过渡动画（仍然只在「用户亲手点的这一行 + 几何没变」
+    // 两道闸都通过时放行），只是各主题的节奏不同：
+    //   · 碗中星野 / 晴雨凝珠：沿用各自的果冻 / Q 弹动画；
+    //   · 日蚀：0.95s 慢滑 + 环外亮晕与日月底色在中段翻；
+    //   · 其余主题：0.75s 对称缓入缓出的慢滑 + 底色交叉淡入。
+    BOOL animateShift = (userTouched && sameGeometry);
     if (!animateShift) (void)userTouched;   // 令牌仍然消费掉（取用即焚）
 
     CGFloat w = bounds.size.width;
@@ -1656,6 +1694,18 @@ static void LKSDrawSwitch(UISwitch *sw) {
             fadeDur = 0.08;
             fade.timingFunction =
                 [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+        } else if (theme == LKSThemeEclipse) {
+            // 日蚀：先让圆环滑出去，滑到 18% 处底色与日月才开始翻，
+            // 过半时正好翻到中间，收尾时稳住 —— 和预览里的节奏一致。
+            fadeDur = kLKSEclipseDuration * 0.56;
+            fade.beginTime = CACurrentMediaTime() + kLKSEclipseDuration * 0.18;
+            fade.fillMode = kCAFillModeBackwards;
+            fade.timingFunction = LKSGlideTiming();
+        } else {
+            // 其余主题：慢滑期间同步交叉淡入，时长取滑行的 0.62 倍，
+            // 球到位前底色已经翻完，不会出现「球停了颜色才慢慢变」。
+            fadeDur = kLKSGlideDuration * 0.62;
+            fade.timingFunction = LKSGlideTiming();
         }
         fade.duration = fadeDur;
         if (!fade.timingFunction) fade.timingFunction = LKSShiftTiming();
@@ -1686,7 +1736,55 @@ static void LKSDrawSwitch(UISwitch *sw) {
     // 晴雨凝珠的球跟着状态换边：关在左（Rainy），开在右（Sunny）。
     // 文案同时换到另一头，所以球滑过去的时候压不到字。
     knob.position = CGPointMake(endX, h / 2.0);
+
+    // 日蚀的环外亮晕：开态亮、关态暗。做在 layer 的 shadow 上而不是烘焙进
+    // 24pt 纹理 —— 纹理边缘只有 1pt 余量，晕不开；shadow 会跟着环一起滑。
+    // 其它主题（包括刚从日蚀切走时）一律清掉，避免残留暖光。
+    BOOL eclipseShift = (theme == LKSThemeEclipse) && willMorph;
+    [knob removeAnimationForKey:@"lks.eclipseGlow"];
+    [knob removeAnimationForKey:@"lks.eclipseShadow"];
+    if (theme == LKSThemeEclipse) {
+        knob.shadowColor = [UIColor colorWithRed:255.0 / 255.0
+                                            green:236.0 / 255.0
+                                             blue:200.0 / 255.0
+                                            alpha:1.0].CGColor;
+        knob.shadowOffset = CGSizeZero;
+        knob.shadowRadius = on ? 2.4 : 1.4;
+        CGFloat toShadow = on ? 0.55 : 0.10;
+        if (eclipseShift) {
+            // 亮晕慢慢亮起来（或暗下去），不是一点就跳。
+            CABasicAnimation *sh =
+                [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+            sh.fromValue = @(on ? 0.08 : 0.50);
+            sh.toValue = @(toShadow);
+            sh.duration = kLKSEclipseDuration * 0.58;
+            sh.timingFunction = LKSShiftTiming();
+            [knob addAnimation:sh forKey:@"lks.eclipseShadow"];
+
+            // 圆环纹理在点击瞬间已经换成新态，硬切会很利；用一圈「暗→亮→稳」
+            // 的透明度关键帧把换图的缝糊住，观感和预览里环色中段渐亮一致。
+            CAKeyframeAnimation *glow =
+                [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
+            glow.values = @[ @(knob.opacity),
+                             @(knob.opacity * 0.42),
+                             @(knob.opacity) ];
+            glow.keyTimes = @[ @0.0, @0.34, @0.74 ];
+            glow.duration = kLKSEclipseDuration;
+            glow.timingFunction =
+                [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+            [knob addAnimation:glow forKey:@"lks.eclipseGlow"];
+        }
+        knob.shadowOpacity = toShadow;
+    } else {
+        if (knob.shadowOpacity != 0.0f) {
+            knob.shadowOpacity = 0.0f;
+            knob.shadowRadius = 0.0;
+            knob.shadowColor = nil;
+        }
+    }
+
     BOOL weatherShift = (theme == LKSThemeGlassWeather) && willMorph;
+    BOOL pikaShift = (theme == LKSThemePikaBowl) && willMorph;
     if (weatherShift) {
         // 位移带 8% 过冲 + 沿运动方向的拉伸/落地压扁，两者同时起步、同时收尾。
         if (!CGPointEqualToPoint(fromCenter, knob.position)) {
@@ -1694,12 +1792,19 @@ static void LKSDrawSwitch(UISwitch *sw) {
                         forKey:@"lks.shift"];
         }
         LKSPlayWeatherJelly(knob, knob.opacity);
-    } else if (willMorph && !CGPointEqualToPoint(fromCenter, knob.position)) {
+    } else if (pikaShift && !CGPointEqualToPoint(fromCenter, knob.position)) {
         // 碗中星野：球一边缩一边被甩到终点，两段动画同时起步、同时收尾。
         // 不叠残影层 —— 灰影会一直压着轨道，实机上比硬切脏得多。
         [knob addAnimation:LKSJellyShiftAnimation(fromCenter, knob.position)
                     forKey:@"lks.shift"];
         LKSPlayJellyPop(knob, knob.opacity);
+    } else if (willMorph && !CGPointEqualToPoint(fromCenter, knob.position)) {
+        // 3.8.0：其余所有主题统一走慢滑 —— 日蚀 0.95s，别的主题 0.75s，
+        // 同一条对称 ease-in-out 曲线。显式动画不受 disableActions 影响。
+        CFTimeInterval glide = (theme == LKSThemeEclipse)
+                                   ? kLKSEclipseDuration : kLKSGlideDuration;
+        [knob addAnimation:LKSGlideShiftAnimation(fromCenter, knob.position, glide)
+                    forKey:@"lks.shift"];
     } else {
         // 非用户触发的落位：摘掉残留的位移、按压和弹性动画。
         // 上一颗球的 lks.shift 还挂在 layer 上时，cell 被复用给另一行，

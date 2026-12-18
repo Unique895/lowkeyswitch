@@ -1,4 +1,4 @@
-name: Build 3.7.9
+name: Build 3.8.0
 
 on:
   push:
@@ -24,6 +24,6 @@ jobs:
       - name: Upload debs
         uses: actions/upload-artifact@v4
         with:
-          name: LKS-debs-379
+          name: LKS-debs-380
           if-no-files-found: error
           path: LowKeySwitch/packages/*.deb

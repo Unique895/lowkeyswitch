@@ -3206,6 +3206,137 @@ static void LKSDrawOrbitKnob(CGContextRef ctx, CGRect circle, BOOL on) {
     CGContextRestoreGState(ctx);
 }
 
+#pragma mark - 日蚀（Eclipse）
+//
+//  参考视频：深棕玻璃胶囊，左边线稿太阳、右边暖白月牙；一颗细圆环停在
+//  右侧罩住月亮（关），点开后胶囊转暖米色、太阳变墨线，圆环缓缓滑到
+//  左侧并亮起（开）。所有坐标按 51 x 31 的轨道写：预览稿是 408 x 248，
+//  整体除以 8 即可，圆环的滑动交给注入层的 0.95s 慢滑动画。
+
+static const CGFloat kEclipseSunCX  = 9.5;    // 76 / 8
+static const CGFloat kEclipseSunCY  = 15.5;   // 124 / 8
+static const CGFloat kEclipseSunR   = 2.19;   // 17.5 / 8
+static const CGFloat kEclipseRayR0  = 4.95;   // 太阳光芒内端
+static const CGFloat kEclipseRayR1  = 6.10;   // 太阳光芒外端
+static const CGFloat kEclipseMoonCX = 41.5;   // 332 / 8
+static const CGFloat kEclipseMoonCY = 15.5;
+static const CGFloat kEclipseMoonR  = 4.63;   // 37 / 8
+static const CGFloat kEclipseMoonCutX = 43.625; // 349 / 8（月牙缺口圆心）
+static const CGFloat kEclipseMoonCutY = 14.125; // 113 / 8
+static const CGFloat kEclipseMoonCutR = 4.00;   // 32 / 8
+
+static void LKSDrawEclipseTrack(CGContextRef ctx, CGRect rect, BOOL on) {
+#if defined(LKS_REGISTRY_ONLY)
+    return;
+#endif
+    // 1) 胶囊底色：关态深棕玻璃，开态暖米色。中间停点 0.55 与参考稿的
+    //    46% / 52% 很接近，直接用现成的三段渐变。
+    if (on) {
+        LKSGradient3(ctx, rect, 0xC9BBAA, 0xB4A491, 0x988873);
+    } else {
+        LKSGradient3(ctx, rect, 0x3C332B, 0x2B241F, 0x1A1613);
+    }
+
+    // 2) 顶沿内高光：玻璃壳的厚度。暗底只给一点点白，亮底才拉满。
+    LKSTopSheen(ctx, rect, on ? 0.50 : 0.12);
+
+    // 3) 香槟色细描边。纹理已经被胶囊裁过，描边往里缩半个线宽，
+    //    否则外半边会被裁掉、边缘发虚。
+    CGRect rim = CGRectInset(rect, 0.12, 0.12);
+    UIBezierPath *rimPath = [UIBezierPath bezierPathWithRoundedRect:rim
+                                                       cornerRadius:CGRectGetHeight(rim) / 2.0];
+    CGContextSetLineWidth(ctx, 0.22);
+    CGContextSetStrokeColorWithColor(ctx,
+        on ? LKSColor(0xFFF7E6, 0.82).CGColor : LKSColor(0xD8C4A4, 0.52).CGColor);
+    CGContextAddPath(ctx, rimPath.CGPath);
+    CGContextStrokePath(ctx);
+
+    // 4) 太阳（左）：关态暗金线稿，开态压成深墨线稿。
+    unsigned sunRGB = on ? 0x3C332B : 0xBFAE95;
+    CGFloat sunAlpha = on ? 0.94 : 0.86;
+    CGContextSaveGState(ctx);
+    CGContextSetStrokeColorWithColor(ctx, LKSColor(sunRGB, sunAlpha).CGColor);
+    // 参考稿 2.6px / 8 = 0.325pt；3x 下 1px 都不到，取 0.36 才能立住。
+    CGContextSetLineWidth(ctx, 0.36);
+    CGContextSetLineCap(ctx, kCGLineCapRound);
+    CGContextStrokeEllipseInRect(ctx,
+        CGRectMake(kEclipseSunCX - kEclipseSunR, kEclipseSunCY - kEclipseSunR,
+                   kEclipseSunR * 2.0, kEclipseSunR * 2.0));
+    for (int i = 0; i < 8; i++) {
+        CGFloat a = i * (CGFloat)M_PI / 4.0;
+        CGContextMoveToPoint(ctx,
+            kEclipseSunCX + cos(a) * kEclipseRayR0,
+            kEclipseSunCY + sin(a) * kEclipseRayR0);
+        CGContextAddLineToPoint(ctx,
+            kEclipseSunCX + cos(a) * kEclipseRayR1,
+            kEclipseSunCY + sin(a) * kEclipseRayR1);
+    }
+    CGContextStrokePath(ctx);
+    CGContextRestoreGState(ctx);
+
+    // 5) 月牙（右）：关态暖白亮起，开态退成暗褐。月牙用「满月圆减去
+    //    右上偏移的圆」得到 —— 先裁进满月圆里，再对两个圆做 even-odd
+    //    填充，重叠区不填，缺口刚好落在右上。
+    CGRect moonRect = CGRectMake(kEclipseMoonCX - kEclipseMoonR,
+                                 kEclipseMoonCY - kEclipseMoonR,
+                                 kEclipseMoonR * 2.0, kEclipseMoonR * 2.0);
+    CGContextSaveGState(ctx);
+    [[UIBezierPath bezierPathWithOvalInRect:moonRect] addClip];
+    if (!on) {
+        // 关态的月光晕：只在暗底上给，亮底上加了会发灰。
+        LKSGlow(ctx, kEclipseMoonCX, kEclipseMoonCY, 7.4, 0xFFE8BC, 0.16);
+    }
+    CGContextSetFillColorWithColor(ctx,
+        on ? LKSColor(0x7D6D59, 0.75).CGColor : LKSColor(0xEFDDB2, 1.0).CGColor);
+    CGContextAddEllipseInRect(ctx, moonRect);
+    CGContextAddEllipseInRect(ctx,
+        CGRectMake(kEclipseMoonCutX - kEclipseMoonCutR,
+                   kEclipseMoonCutY - kEclipseMoonCutR,
+                   kEclipseMoonCutR * 2.0, kEclipseMoonCutR * 2.0));
+    CGContextEOFillPath(ctx);
+    CGContextRestoreGState(ctx);
+}
+
+static void LKSDrawEclipseKnob(CGContextRef ctx, CGRect circle, BOOL on) {
+#if defined(LKS_REGISTRY_ONLY)
+    return;
+#endif
+    const CGFloat cx = CGRectGetMidX(circle);   // 12
+    const CGFloat cy = CGRectGetMidY(circle);   // 12
+    const CGFloat R  = CGRectGetWidth(circle) / 2.0;   // 11
+
+    // 圆环本体：只画一圈细边 + 极淡的玻璃反光，中间是空的（透出底下的
+    // 太阳/月亮）。描边缩到 22pt 圆内，纹理外的部分不会被裁掉。
+    const CGFloat stroke = 0.44;
+    CGRect ringRect = CGRectInset(circle, stroke / 2.0 + 0.12, stroke / 2.0 + 0.12);
+    UIBezierPath *ring = [UIBezierPath bezierPathWithOvalInRect:ringRect];
+
+    CGContextSaveGState(ctx);
+    [[UIBezierPath bezierPathWithOvalInRect:circle] addClip];
+    if (on) {
+        // 开态：环内一层柔白，左上略亮，像被日光晒透的玻璃。
+        LKSGlow(ctx, cx - 0.7, cy - 0.9, R * 1.04, 0xFFF6E2, 0.28);
+        CGContextSetLineWidth(ctx, 1.10);
+        CGContextSetStrokeColorWithColor(ctx, LKSColor(0xFFF3D9, 0.15).CGColor);
+        CGContextAddPath(ctx,
+            [UIBezierPath bezierPathWithOvalInRect:CGRectInset(circle, 1.05, 1.05)].CGPath);
+        CGContextStrokePath(ctx);
+    } else {
+        // 关态：只有一点香槟色反光，整体沉下去。
+        LKSGlow(ctx, cx - 0.7, cy - 0.9, R * 0.98, 0xFFF2D6, 0.10);
+    }
+    CGContextRestoreGState(ctx);
+
+    CGContextSetLineWidth(ctx, stroke);
+    CGContextSetStrokeColorWithColor(ctx,
+        on ? LKSColor(0xFFF9EB, 0.96).CGColor : LKSColor(0xE8D8BC, 0.55).CGColor);
+    CGContextAddPath(ctx, ring.CGPath);
+    CGContextStrokePath(ctx);
+
+    // 开态的环外亮晕交给注入层的 knob.shadow（静态烘焙进纹理会在
+    // 24pt 画布边缘被切平，只有做在 layer 上才晕得开）。
+}
+
 #pragma mark - 主题注册表
 //
 //  ── 加主题只改这里 ────────────────────────────────────────────────
@@ -3495,6 +3626,24 @@ static const LKSThemeEntry kLKSThemeTable[] = {
       .hasStroke = NO, .strokeOnRGB = 0xFFFFFF, .strokeOffRGB = 0xFFFFFF,
       .strokeOnAlpha = 0.0, .strokeOffAlpha = 0.0,
       .drawTrack = LKSDrawOrbitTrack, .drawKnob = LKSDrawOrbitKnob },
+
+    // ── 16 日蚀
+    //    深棕玻璃胶囊里一颗线稿太阳、一弯暖白月牙；一颗香槟色细圆环
+    //    （直径 26.4pt）停在月亮上。打开时换成暖米色，圆环缓缓滑到太阳
+    //    一侧并亮起 —— 滑行由注入层的慢速缓动负责，底色与日月在中段交叉。
+    //    圆环内部必须透出底下的图标，所以 baseAlpha 为 0、不描边、不烘投影：
+    //    圆环本身画在 24pt 纹理里，开态的环外亮晕改由 knob layer 的 shadow 做。
+    //    knobScale 0.928：31 × 0.928 × 22/24 ≈ 26.4pt，正是参考稿的比例。
+    { .ident = LKSThemeEclipse, .name = "日蚀",
+      .summary = "香槟色圆环缓缓滑过日月，像日蚀一样慢慢吞住光",
+      .accentRGB = 0xD8C7A6, .offRGB = 0x2B241F, .onRGB = 0xC9BBAA,
+      .knobScale = 0.928,
+      .hasShadow = NO, .shadowY = 0.0, .shadowBlur = 0.0,
+      .shadowAlpha = 0.0, .shadowRGB = 0x000000,
+      .baseAlpha = 0.0,
+      .hasStroke = NO, .strokeOnRGB = 0xFFFFFF, .strokeOffRGB = 0xFFFFFF,
+      .strokeOnAlpha = 0.0, .strokeOffAlpha = 0.0,
+      .drawTrack = LKSDrawEclipseTrack, .drawKnob = LKSDrawEclipseKnob },
 };
 
 static const NSUInteger kLKSThemeTableCount =
@@ -3725,6 +3874,12 @@ static UIBezierPath *LKSGlassTomoePath24(void) {
         uint32_t top = 0, mid = 0, bottom = 0;
         LKSPikaTrackColors(on, &top, &mid, &bottom);
         return @[LKSColor(top, 1.0), LKSColor(bottom, 1.0)];
+    }
+    // 日蚀的胶囊也是整条竖直渐变（关态深棕、开态暖米），圆角外必须
+    // 垫同端点渐变，否则系统轨道的绿/灰会从圆角边缘透出一圈脏描边。
+    if (theme == LKSThemeEclipse) {
+        return on ? @[LKSColor(0xC9BBAA, 1.0), LKSColor(0x988873, 1.0)]
+                  : @[LKSColor(0x3C332B, 1.0), LKSColor(0x1A1613, 1.0)];
     }
     return nil;
 }
