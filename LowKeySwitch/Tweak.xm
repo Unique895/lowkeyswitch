@@ -336,7 +336,7 @@ static const char *LKSArchName(void) {
 /// 版本号直接编进日志：以后拿到一份日志就能确定装的是哪一版，
 /// 不用再靠「有没有某条日志」去反推（2.6.2 起）。
 static const char *LKSVersionName(void) {
-    return "3.9.8";
+    return "4.0.0";
 }
 
 #pragma mark - 防逆向（2.6.0）
@@ -545,7 +545,7 @@ static void LKSEnsurePrefs(void) {
     // 诊断刚开启写一条头，标明版本与架构，确认日志来自哪台设备/切片。
     if (newDiag && !sDiagLoggedHeader) {
         sDiagLoggedHeader = YES;
-        LKSDiag("=== diag on v3.9.8 arch=%s ===", LKSArchName());
+        LKSDiag("=== diag on v4.0.0 arch=%s ===", LKSArchName());
     }
 
     gLKSEnabled = enabled;
@@ -1786,6 +1786,149 @@ static NSInteger LKSPreviewThemeFor(UISwitch *sw) {
     return [LKSThemeRenderer isValidTheme:t] ? t : NSIntegerMin;
 }
 
+#pragma mark - 4.0.0 浮层抖动（一次性、脱离实例）
+
+// 4.0.0「浮层抖动版」——把切换动画从会被 cell 复用的 UISwitch 实例上彻底剥离。
+//
+// 病根（诊断报告 v3.9.6 实证）：老版把 0.95s 果冻动画挂在 UISwitch 的 knob layer
+// 上。时钟 App 一点开关就整表 reload，把 UISwitch 实例在行间成对对调，动画跟着
+// 实例跑到邻行 = 联动；看门狗发现动画"丢了"再从对端补播一次 = 连抖两下(force=1)。
+// 唯一正常的第 4 行只是那次恰好没被搬走 —— 靠"猜哪行被点了"永远修不准。
+//
+// 正解：点击那一刻，在 window 上按开关的屏幕绝对坐标另建一块独立浮层，完整复刻
+// 这颗开关的外观，播放一次 0.95s 滑动，播完即焚。浮层不关联任何 UISwitch 实例，
+// App 再怎么 reload、实例怎么搬家都碰不到它 —— 联动与连抖的物理基础都不存在。
+// 真开关本体仍由 3.9.8 底座瞬时落到终态（屏幕每帧都是真实值）；浮层盖住的那
+// 0.95s 里用户只看到一次干净的抖动，浮层消失后无缝露出已落位的真开关。
+
+/// 和 LKSDrawSwitch 的 endX 完全一致的端点计算（含星轨特判），保证浮层球
+/// 起点/终点与真开关逐点对齐。
+static CGFloat LKSGhostEndX(LKSTheme theme, BOOL on, BOOL rtl, CGFloat w, CGFloat h) {
+    if (theme == LKSThemeOrbit) {
+        CGFloat s = h / 31.0;
+        CGFloat cx = (on ? 36.6 : 12.9) * s;
+        return rtl ? (w - cx) : cx;
+    }
+    return (on != rtl) ? (w - h / 2.0) : (h / 2.0);
+}
+
+static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
+    if (![NSThread isMainThread]) return;
+    if (!gLKSEnabled || gLKSInspection) return;
+    // 预览页的开关点击后会切换全局主题并整页重绘，浮层会与那套预览动画打架，
+    // 这里跳过；浮层只服务真实 App 里的开关（时钟闹钟等）。
+    if (LKSPreviewThemeFor(sw) != NSIntegerMin) return;
+    UIWindow *win = sw.window;
+    if (!win) return;
+
+    CGRect bounds = sw.bounds;
+    if (CGRectIsEmpty(bounds) || bounds.size.height < 8.0 ||
+        bounds.size.width < bounds.size.height * 1.2) return;
+
+    LKSTheme theme = [LKSThemeRenderer isValidTheme:(NSInteger)gLKSTheme]
+                         ? gLKSTheme : LKSThemeSharingan;
+    BOOL rtl = (sw.effectiveUserInterfaceLayoutDirection ==
+                UIUserInterfaceLayoutDirectionRightToLeft);
+    BOOL enabled = sw.enabled;
+    UIScreen *screen = win.screen ?: [UIScreen mainScreen];
+    CGFloat scale = MAX(screen.scale, 2.0);
+
+    UIImage *offTrack = [LKSThemeRenderer trackImageForTheme:theme on:NO  rtl:rtl];
+    UIImage *onTrack  = [LKSThemeRenderer trackImageForTheme:theme on:YES rtl:rtl];
+    UIImage *knobImg  = [LKSThemeRenderer knobImageForTheme:theme on:toOn];
+    BOOL haveTexture = (offTrack.CGImage && onTrack.CGImage && knobImg.CGImage);
+    if (!haveTexture) return;
+
+    BOOL fromOn = !toOn;
+    CGFloat w = bounds.size.width, h = bounds.size.height;
+    CGFloat side = h * [LKSThemeRenderer knobScaleForTheme:theme];
+    CGPoint fromCenter = CGPointMake(LKSGhostEndX(theme, fromOn, rtl, w, h), h / 2.0);
+    CGPoint toCenter   = CGPointMake(LKSGhostEndX(theme, toOn,   rtl, w, h), h / 2.0);
+
+    // 建浮层五层，几何与真开关逐点一致。
+    CALayer *ghost = LKSCreateOverlay();
+    ghost.frame = [sw convertRect:bounds toView:win];
+    ghost.contentsScale = scale;
+    ghost.zPosition = 1.0e9;   // 盖住屏幕上一切，确保抖动完整可见
+    NSArray<CALayer *> *subs = ghost.sublayers;
+    if (subs.count != 5) return;
+    CAGradientLayer *backing = (CAGradientLayer *)subs[0];
+    CALayer *track = subs[1];
+    CALayer *day = subs[2];
+    CALayer *knob = subs[4];
+
+    // 衬底
+    CGFloat over = 0.75;
+    backing.frame = CGRectMake(-over, -over, w + over * 2.0, h + over * 2.0);
+    backing.cornerRadius = (h + over * 2.0) / 2.0;
+    backing.contentsScale = scale;
+    NSArray<UIColor *> *grad = [LKSThemeRenderer backingGradientForTheme:theme on:fromOn];
+    UIColor *bc = grad ? nil : [LKSThemeRenderer backingColorForTheme:theme on:fromOn];
+    if (grad.count == 2) {
+        backing.colors = @[ (__bridge id)grad[0].CGColor, (__bridge id)grad[1].CGColor ];
+        backing.locations = @[ @0.0, @1.0 ];
+        backing.backgroundColor = nil;
+    } else {
+        if (backing.colors.count != 0) backing.colors = nil;
+        backing.backgroundColor = bc.CGColor;
+    }
+    backing.hidden = (grad.count != 2 && bc == nil);
+
+    // 轨道（关态底纹）+ 开态覆盖层
+    track.frame = CGRectMake(0, 0, w, h);
+    track.contentsScale = scale;
+    track.contents = (__bridge id)offTrack.CGImage;
+    day.frame = CGRectMake(0, 0, w, h);
+    day.contentsScale = scale;
+    day.contents = (__bridge id)onTrack.CGImage;
+    day.opacity = fromOn ? 1.0f : 0.0f;   // 起始 = 点击前的状态
+
+    // 球（用目标态纹理，与 LKSDrawSwitch 一致）
+    knob.bounds = CGRectMake(0, 0, side, side);
+    knob.contentsScale = scale;
+    knob.contents = (__bridge id)knobImg.CGImage;
+    knob.cornerRadius = 0;
+    // model 落在终点：position 动画结束后（默认 removedOnCompletion）球停在
+    // 终点而不是跳回起点，浮层最后 0.08s 不会看到回跳。
+    knob.position = toCenter;
+    knob.opacity = enabled ? 1.0f : 0.72f;
+    // 复用写轮眼勾玉 / 日月星辰特效，让浮层与真开关外观一致。
+    LKSUpdateSharinganTomoe(knob, theme, side, haveTexture);
+    LKSUpdateCelestialEffects(knob, theme, side, haveTexture, fromOn);
+
+    [win.layer addSublayer:ghost];
+
+    // 一次滑动 + 果冻形变 + 底色淡入，只播一遍，没有任何看门狗/补播。
+    CFTimeInterval glide = (theme == LKSThemeEclipse)
+                               ? kLKSEclipseDuration : kLKSGlideDuration;
+    [CATransaction begin];
+    [knob addAnimation:LKSGlideShiftAnimation(fromCenter, toCenter, glide)
+                forKey:@"lks.ghost.shift"];
+    [knob addAnimation:LKSGlideJellyAnimation(glide) forKey:@"lks.ghost.jelly"];
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @(fromOn ? 1.0f : 0.0f);
+    fade.toValue   = @(toOn   ? 1.0f : 0.0f);
+    fade.duration  = glide * 0.62;
+    fade.timingFunction = LKSGlideTiming();
+    fade.fillMode = kCAFillModeForwards;
+    fade.removedOnCompletion = NO;
+    [day addAnimation:fade forKey:@"lks.ghost.fade"];
+    [CATransaction commit];
+
+    // 播完即焚：连人带层一起从 window 摘掉，绝不残留、绝不串到别的开关。
+    __weak CALayer *weakGhost = ghost;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 (int64_t)((glide + 0.08) * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        CALayer *g = weakGhost;
+        if (g) [g removeFromSuperlayer];
+    });
+
+    LKSDiag("GHOST glide row=%s on=%d->%d frame=%.0f,%.0f dur=%.2f",
+            LKSRowKeyOf(sw).UTF8String ?: "?", (int)fromOn, (int)toOn,
+            ghost.frame.origin.x, ghost.frame.origin.y, glide);
+}
+
 static void LKSDrawSwitch(UISwitch *sw) {
     if (!NSThread.isMainThread) return;
     // 被调试 / 被动态框架附着：不接管外观，保持系统原生。
@@ -2483,6 +2626,10 @@ static void LKSActionValueChanged(UISwitch *sw, __unused SEL selector, __unused 
     LKSMarkGestureFromValueChanged(sw);
     LKSDiag("VALUECHANGED row=%s on=%d gestureDone=%d",
             LKSRowKeyOf(sw).UTF8String ?: "?", (int)sw.isOn, (int)gLKSGestureDone);
+    // 4.0.0：用户亲手翻值 —— 在 window 上播一次独立浮层抖动（脱离实例、零联动、
+    // 零连抖）。必须在 LKSScheduleSwitch 之前发：此刻抓到的屏幕坐标/外观才是点击
+    // 那一行的真实状态，浮层据此从对端滑入；真开关随后瞬时落到终态被浮层盖住。
+    LKSPlayFloatingGlide(sw, sw.isOn);
     // 昼夜琉璃：给玻璃球一次压扁 + 变透的点击反馈。
     LKSPlayPressPulse(sw);
     LKSScheduleSwitch(sw);
