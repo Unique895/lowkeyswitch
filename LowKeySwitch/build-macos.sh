@@ -108,7 +108,7 @@ for arch in arm64 arm64e; do
     -Wl,-S -Wl,-x \
     -framework CoreGraphics -framework QuartzCore \
     -install_name @loader_path/LowKeySwitch.dylib \
-    "$work/Tweak.m" LKSThemeRenderer.m LKSPrefs.m \
+    "$work/Tweak.m" LKSThemeRenderer.m LKSThemeFX.m LKSThemeFXData.m LKSPrefs.m \
     -o "$work/render-$arch"
 
   # 设置面板 bundle：iOS SDK 不含 Preferences 私有框架头文件，
@@ -116,14 +116,15 @@ for arch in arm64 arm64e; do
   # 链接时放开未定义符号，运行时由设置 App 的 Preferences 框架提供实现。
   echo "====== 编译设置面板 bundle ($arch) ======"
   # -DLKS_REGISTRY_ONLY：设置页只用到主题注册表的元数据（数量/名称/配色/
-  # 比例），完全不画纹理。定义这个宏后 LKSThemeRenderer.m 里 14 个绘制函数
-  # 编译成空实现，设置页二进制因此小一大截；主 dylib 不定义该宏，绘制不变。
+  # 比例），其余主题的绘制函数编成空实现，设置页二进制小一截。
+  # 5.1.0：日月星辰 / 鲸鱼 / 星海鲸歌 改用离线贴图，设置页每一行的预览图
+  # 直接取这些贴图，所以两个单元也要链进 prefs（数据表只有一套）。
   "$CC" $AF "${COMMON[@]}" -bundle -Wl,-undefined,dynamic_lookup \
     -DLKS_REGISTRY_ONLY=1 \
     -Wl,-S -Wl,-x \
     -I. -I./Prefs -I./PSHeaders \
     Prefs/LKSRootListController.m \
-    LKSThemeRenderer.m LKSPrefs.m \
+    LKSThemeRenderer.m LKSThemeFX.m LKSThemeFXData.m LKSPrefs.m \
     -o "$work/prefs-$arch"
 done
 
