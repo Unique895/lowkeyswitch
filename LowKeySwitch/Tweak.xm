@@ -336,7 +336,7 @@ static const char *LKSArchName(void) {
 /// 版本号直接编进日志：以后拿到一份日志就能确定装的是哪一版，
 /// 不用再靠「有没有某条日志」去反推（2.6.2 起）。
 static const char *LKSVersionName(void) {
-    return "3.9.5";
+    return "3.9.6";
 }
 
 #pragma mark - 防逆向（2.6.0）
@@ -545,7 +545,7 @@ static void LKSEnsurePrefs(void) {
     // 诊断刚开启写一条头，标明版本与架构，确认日志来自哪台设备/切片。
     if (newDiag && !sDiagLoggedHeader) {
         sDiagLoggedHeader = YES;
-        LKSDiag("=== diag on v3.9.5 arch=%s ===", LKSArchName());
+        LKSDiag("=== diag on v3.9.6 arch=%s ===", LKSArchName());
     }
 
     gLKSEnabled = enabled;
@@ -899,6 +899,12 @@ static CFTimeInterval gLKSAnimStart = 0;
 static CFTimeInterval gLKSAnimDuration = 0;
 static BOOL gLKSAnimActive = NO;
 static dispatch_source_t gLKSGlideTimer = NULL;
+// 3.9.6：owner 的值首次变得与目标不符的时刻（0 = 当前一致）。
+// 时钟 App 打开开关时会 reload 整表，对游离实例成对 setOn: 成 0->1 / 1->0
+// 的瞬时抖动（几毫秒往返）。瞬时值判据会把这当成「被搬到相反值的行」而误摘
+// 动画。这里记下失配起点，只有持续失配超过宽限期才认，抖动自动恢复即清零。
+static CFTimeInterval gLKSValueMismatchAt = 0;
+static const CFTimeInterval kLKSValueMismatchGrace = 0.18;
 
 /// 3.9.5：动画 owner 是否仍「忠实承载被点的状态」。
 ///
@@ -913,7 +919,18 @@ static dispatch_source_t gLKSGlideTimer = NULL;
 ///     这时必须摘动画，否则动画会跟着它跑到邻行 = 邻行联动。
 /// 所以判定一律改用本函数，不再让会漂移的行签名决定动画的生死。
 static BOOL LKSAnimOwnerFaithful(UISwitch *sw) {
-    return gLKSAnimActive && (gLKSAnimOwner == sw) && (sw.isOn == gLKSAnimToOn);
+    if (!gLKSAnimActive || gLKSAnimOwner != sw) return NO;
+    if (sw.isOn == gLKSAnimToOn) {
+        // 值一致（或抖动已自己翻回来）——立即撤销失配计时，动画继续。
+        gLKSValueMismatchAt = 0;
+        return YES;
+    }
+    // 值此刻与目标相反：可能只是 reload 的瞬时抖动，也可能是真被搬到
+    // 「显示相反值」的邻行。抖动会在几十毫秒内自己翻回目标值，真联动则
+    // 会持续不符。用宽限期把两者分开：宽限期内一律当作仍忠实，绝不摘动画。
+    CFTimeInterval now = CACurrentMediaTime();
+    if (gLKSValueMismatchAt == 0) gLKSValueMismatchAt = now;
+    return (now - gLKSValueMismatchAt) < kLKSValueMismatchGrace;
 }
 
 static void LKSStopGlideWatch(void) {
@@ -921,6 +938,7 @@ static void LKSStopGlideWatch(void) {
     gLKSAnimOwner = nil;
     gLKSAnimRowSig = nil;
     gLKSForceReplaySig = nil;
+    gLKSValueMismatchAt = 0;
     if (gLKSGlideTimer) {
         dispatch_source_cancel(gLKSGlideTimer);
         gLKSGlideTimer = NULL;
