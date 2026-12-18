@@ -268,11 +268,12 @@ def has(s):
 
 need = ["全局开关", "作者:低调", "不要为了越狱放弃升级的快乐", "版本 %@",
         "写轮眼", "日月星辰", "清晰条纹", "鲸鱼", "半透简约", "晴云星月", "昼夜琉璃",
-        "星海鲸歌"]
+        "星海鲸歌", "霓虹流光", "昼夜模式", "网络状态", "昼夜场景"]
 gone = ["开关外观",                                # 2.7.1 删掉的分组标题
         "%lu 款",                                  # 标题右侧的款数标签
         "关掉后所有 App 恢复系统原生开关",          # 全局开关行的副标题
-        "点任意一行切换，右侧开关就是该主题的真实样子"]  # 分区头下的操作说明
+        "点任意一行切换，右侧开关就是该主题的真实样子",  # 分区头下的操作说明
+        "诊断报告", "复制诊断报告"]                # 5.0.0 去掉的诊断入口
 
 missing = [s for s in need if not has(s)]
 stale = [s for s in gone if has(s)]
@@ -284,6 +285,17 @@ if stale:
     sys.exit(1)
 print("  [ok] 设置页已是 2.7.1 精简版（无分组标题 / 无副标题 / 无色块）")
 LKSCHK2
+
+# 5.0.0：诊断报告功能已整体删除，两个二进制里都不该再出现诊断日志文件名。
+python3 - "$work/render" "$work/prefs" <<'LKSCHKDIAG'
+import sys
+needle = b"LowKeySwitch-diag.log"
+bad = [p.split("/")[-1] for p in sys.argv[1:] if needle in open(p, "rb").read()]
+if bad:
+    print("::error::诊断报告已删除，但二进制里仍有诊断日志引用：" + "、".join(bad))
+    sys.exit(1)
+print("  [ok] 诊断报告已彻底移除")
+LKSCHKDIAG
 
 # 混淆自检：偏好域和通知名必须只以密文形式存在。
 # 2.4.8 就栽在这里 —— -O2 把异或循环折叠成常量，明文原样回到了
