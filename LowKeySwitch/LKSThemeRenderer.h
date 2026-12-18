@@ -41,6 +41,10 @@ typedef NS_ENUM(NSInteger, LKSTheme) {
     LKSThemeMidAutumn = 14,  // 月夜 · 中秋
     LKSThemeOrbit     = 15,  // 星轨漫游
     LKSThemeEclipse   = 16,  // 日蚀
+    LKSThemeNeonGlow  = 17,  // 霓虹流光
+    LKSThemeDayNight  = 18,  // 昼夜模式
+    LKSThemeNetStatus = 19,  // 网络状态
+    LKSThemeScene     = 20,  // 昼夜场景
     LKSThemeNone      = -1,  // 尚未选择任何主题：保持系统原生
 };
 
