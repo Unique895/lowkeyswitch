@@ -2,7 +2,7 @@
 //  LKSPrefs.h
 //  低调开关 - 偏好读写（Tweak 与设置面板共用一份实现）
 //
-//  1.6.0：照搬参考 LGReloadPreferences 的结构 ——
+//  1.6.0：偏好快照的结构 ——
 //    CFPreferencesAppSynchronize + CFPreferencesCopyMultiple(NULL=全部键)
 //    一次读完整份 domain，os_unfair_lock 保护缓存字典；变化只靠一条
 //    Darwin 通知失效重读。删掉 1.2~1.5 自创的 notify_set_state /
@@ -10,6 +10,11 @@
 //
 
 #import <Foundation/Foundation.h>
+
+// 内部头文件闸门（与 LKSThemeRenderer.h 同一套约定）。
+#ifndef LKS_INTERNAL_BUILD
+#error "LowKeySwitch 内部头文件，禁止单独引用（missing -DLKS_INTERNAL_BUILD）。"
+#endif
 
 NS_ASSUME_NONNULL_BEGIN
 
@@ -19,11 +24,12 @@ NS_ASSUME_NONNULL_BEGIN
 extern "C" {
 #endif
 
-extern NSString * const LKSPrefsDomain;
+/// 偏好域（名称在实现里做了异或还原，二进制中不出现明文）。
+NSString *LKSPrefsDomain(void);
 
 /// 主题/开关变化的系统级广播名。设置面板写完立刻 post，
 /// 已打开的 App 进程收到后当场换肤，不需要注销。
-extern NSString * const LKSPrefsNotifyName;
+NSString *LKSPrefsNotifyName(void);
 
 /// 总开关。默认 NO —— 必须由用户手动打开。
 BOOL LKSPrefsEnabled(void);
@@ -36,14 +42,14 @@ void LKSPrefsSetTheme(NSInteger theme);
 
 /// 1.9.4 新增：把状态放进 notifyd 的 state（跨进程、跨沙盒都能读）。
 /// 第三方 App 是沙盒进程，cfprefsd 会拒绝它读别的 domain 的偏好，
-/// 这也是 1.9.2「设置里生效、App 里原生」的真正原因。参考插件正是
-/// 用 notify_set_state 把状态广播出来的，这里照搬同一条通道。
-extern NSString * const LKSPrefsStateName;
+/// 这也是 1.9.2「设置里生效、App 里原生」的真正原因。用 notify_set_state
+/// 把状态广播出来，App 不必读别人的沙盒也能拿到。
+NSString *LKSPrefsStateName(void);
 
 /// 读取已发布的状态。返回 NO 表示还没发布过（或格式不合法）。
 BOOL LKSPrefsCopyPublishedState(BOOL * _Nullable enabled, NSInteger * _Nullable theme);
 
-/// 照搬参考 LGReloadPreferences：一次取回 domain 下全部键值。
+/// 一次取回 domain 下全部键值。
 /// 注入层只在「第一个 UISwitch 出现」和「收到变化通知」时调用，
 /// 内部带 os_unfair_lock 缓存，一个进程正常只打一次 cfprefsd。
 NSDictionary *LKSPrefsCopySnapshot(void);

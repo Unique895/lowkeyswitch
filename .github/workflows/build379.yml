@@ -1,0 +1,29 @@
+name: Build 3.7.9
+
+on:
+  push:
+    branches: [fix-3.7.9]
+    paths:
+      - 'LowKeySwitch/**'
+      - '.github/workflows/build379.yml'
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build debs
+        run: |
+          set -eo pipefail
+          cd LowKeySwitch
+          chmod +x build-macos.sh
+          ./build-macos.sh
+
+      - name: Upload debs
+        uses: actions/upload-artifact@v4
+        with:
+          name: LKS-debs-379
+          if-no-files-found: error
+          path: LowKeySwitch/packages/*.deb
