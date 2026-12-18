@@ -485,25 +485,23 @@ static CAMediaTimingFunction *LKSShiftTiming(void) {
     return fn;
 }
 
-/// 3.8.0：所有主题的滑块都改成「慢慢滑过去」。
+/// 3.8.2：方案 C「果冻拉伸」——全部主题统一用这一套。
 ///
-/// 以前只有碗中星野（1.05s 果冻）和晴雨凝珠（0.62s Q 弹）有过渡，其余主题
-/// 一点就硬切 —— 用户反馈「开关都有动画过程」，这里统一成一条对称缓入缓出
-/// 的慢滑：起步慢、中段顺、收尾再慢下来，和日蚀预览里那条 1.5s 曲线同一
-/// 种手感（按真机 51pt 的尺寸缩到 0.75s）。
-static const CFTimeInterval kLKSGlideDuration = 0.75;
+/// 0.95s 慢滑，滑行中球体沿运动方向轻轻拉长/压扁再回弹，像动画片里的
+/// Q 弹感；取代 3.8.0 那条中段匀速、被用户嫌「机器感太重」的 0.75s 匀滑。
+/// 时长取 0.95s：再短就只剩硬滑，再长会像卡住。
+static const CFTimeInterval kLKSGlideDuration = 0.95;
 
-/// 日蚀专用：圆环比普通主题多滑一点点（0.95s），让「环从月亮滑到太阳」
-/// 的日蚀过程看得清楚。再长会像卡住，再短就只剩硬滑。
+/// 日蚀沿用同一个 0.95s 节奏（圆环从月亮滑到太阳的过程要看得清楚）。
 static const CFTimeInterval kLKSEclipseDuration = 0.95;
 
-/// 缓入缓出对称曲线 cubic-bezier(.37, 0, .63, 1)：和预览 HTML 里
-/// 圆环滑行的曲线完全一致，中段线性、两端柔顺。
+/// 位移缓动 cubic-bezier(.42, .02, .28, 1)：起步轻、中段顺、收尾柔，
+/// 与预览 HTML 里方案 C 的曲线完全一致。
 static CAMediaTimingFunction *LKSGlideTiming(void) {
     static CAMediaTimingFunction *fn;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        fn = [CAMediaTimingFunction functionWithControlPoints:0.37 :0.0 :0.63 :1.0];
+        fn = [CAMediaTimingFunction functionWithControlPoints:0.42 :0.02 :0.28 :1.0];
     });
     return fn;
 }
@@ -520,6 +518,28 @@ static CABasicAnimation *LKSGlideShiftAnimation(CGPoint from, CGPoint to,
     return shift;
 }
 
+/// 3.8.2 方案 C「果冻拉伸」的球体形变。
+///
+/// 关键帧与预览 HTML 的 lksJelly 完全一致：滑行前段横向拉长到 1.20、
+/// 纵向压到 0.88，中段轻轻压回来（0.93 / 1.06），末段再小幅呼吸
+/// （1.04 / 0.98）后归位。transform 与 position 是两条独立 keyPath，
+/// 各管各的：位移负责「慢慢滑过去」，这里负责滑行途中的 Q 弹感。
+static CAKeyframeAnimation *LKSGlideJellyAnimation(CFTimeInterval duration) {
+    CAKeyframeAnimation *jelly =
+        [CAKeyframeAnimation animationWithKeyPath:@"transform"];
+    jelly.values = @[
+        [NSValue valueWithCATransform3D:CATransform3DIdentity],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.20, 0.88, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.93, 1.06, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.04, 0.98, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DIdentity]
+    ];
+    jelly.keyTimes = @[ @0.0, @0.26, @0.56, @0.80, @1.0 ];
+    jelly.duration = duration;
+    jelly.timingFunction = LKSGlideTiming();
+    return jelly;
+}
+
 #pragma mark - 点击反馈：玻璃球压扁 + 变透（仅昼夜琉璃）
 
 /// 一次按压脉冲的时长。按下 0.09 ~ 0.12s 压到位，剩下时间回弹。
@@ -527,19 +547,6 @@ static CABasicAnimation *LKSGlideShiftAnimation(CGPoint from, CGPoint to,
 /// UISwitch 在列表里滚动、cell 复用、被 removeFromSuperview 时都可能
 /// 收不到抬起事件，保持态一旦丢失就会把球永远留在压扁的样子。
 static const CFTimeInterval kLKSPressDuration = 0.34;
-
-/// 碗中星野的切换节奏。3.4.0 试过「旧碗原地炸开 + 新碗弹出」的两段式，
-/// 那层灰影在真机上会一直压在轨道上，脏得比硬切还难看，本版整段删掉。
-/// 现在只剩一颗球自己变形，整段 1.05s：先鼓、再缩、再弹两下慢慢收住。
-/// 1.05s 是刻意接近「一秒」的：再短就只是「缩一下」，感觉不到软；
-/// 再长又会让人等，像动画卡住。
-/// 其余主题保持 0.26s 的直接落位，不跟着变。
-static const CFTimeInterval kLKSJellyDuration = 1.05;
-
-/// 晴雨凝珠的整段时长。球从左弹到右（或反过来）只要 0.62s：
-/// 这里没有「角色」需要看清，拖过 0.8s 会像卡了一下；
-/// 但也不能短于 0.5s，否则「弹」的那两下会被吃掉，只剩硬滑。
-static const CFTimeInterval kLKSWeatherDuration = 0.62;
 
 /// 从开关上取回 knob 层。结构不符一律返回 nil，绝不越界。
 static CALayer *LKSKnobLayerOf(UISwitch *sw) {
@@ -672,132 +679,6 @@ static void LKSPlayPressPulse(UISwitch *sw) {
     dim.duration = kLKSPressDuration;
     dim.timingFunction = LKSShiftTiming();
     [knob addAnimation:dim forKey:@"lks.pressDim"];
-}
-
-/// 碗中星野的「Q 弹落位」：全部戏都在一颗球上，不叠任何残影。
-/// 3.4.0 在旧位置盖过一层压暗的旧纹理当作「炸开的影子」，实机上看
-/// 就是一团灰糊糊的东西压在轨道上不散，比硬切还脏，本版整体删掉。
-static void LKSPlayJellyPop(CALayer *knob, CGFloat targetOpacity) {
-    [knob removeAnimationForKey:@"lks.jelly"];
-    CAKeyframeAnimation *pop =
-        [CAKeyframeAnimation animationWithKeyPath:@"transform"];
-    // 各向异性：横向鼓 66%、纵向只鼓 48%，横着多鼓一点才像果冻被按了一下；
-    // 等比放大只会像贴纸被整体拉大。后四帧是两次衰减震荡（压到 0.925 →
-    // 再鼓 1.048 → 0.972），只有一次过冲会像被弹簧弹开后立刻定住。
-    // 压在 0.925 是这版的重点：压得越深，回弹那一下的「弹」才越明显。
-    pop.values = @[
-        // 先从原尺寸「鼓」起来，这一下 84ms，约 5 帧 —— 没有它，切换的第一帧
-        // 直接是 1.66 倍，看着像硬切了一张大图。
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.04, 1.03, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.66, 1.48, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.42, 1.30, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.06, 1.08, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.925, 0.945, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.048, 1.034, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.972, 0.980, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.008, 1.005, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DIdentity]
-    ];
-    // 1.05s 摊到 9 个关键帧：0.08 鼓到最大、0.48 缩到最小（压 7.5%），
-    // 剩下的一半时间全给两次回弹。收缩别挤在前 0.2s，那会变成「闪一下」。
-    pop.keyTimes = @[ @0.0, @0.08, @0.18, @0.34, @0.48, @0.62, @0.76, @0.90, @1.0 ];
-    pop.duration = kLKSJellyDuration;
-    // 关键帧之间用线性：节奏已经写在 keyTimes 里了，再叠 easeOut 会把前段
-    // 二次加速，1.05s 的时长最后看起来还是只有半秒。
-    pop.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    [knob addAnimation:pop forKey:@"lks.jelly"];
-
-    // 胀大时半透明，收小才变实：能透出轨道上的星子，不像贴纸。
-    [knob removeAnimationForKey:@"lks.jellyDim"];
-    CAKeyframeAnimation *dim = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-    dim.values = @[ @0.34, @(targetOpacity) ];
-    dim.keyTimes = @[ @0.0, @1.0 ];
-    dim.duration = 0.40;
-    dim.timingFunction = LKSShiftTiming();
-    [knob addAnimation:dim forKey:@"lks.jellyDim"];
-}
-
-/// 长尾位移：把「甩到位之前先软一下」写成关键帧。
-/// 0.09→20%、0.20→44%、0.36→66%、0.54→82%、0.78→94%，
-/// 前 1/5 走掉四成半，最后两成时间只挪最后 6%。
-static CAKeyframeAnimation *LKSJellyShiftAnimation(CGPoint from, CGPoint to) {
-    CGFloat times[] = { 0.00, 0.09, 0.20, 0.36, 0.54, 0.78, 1.00 };
-    CGFloat prog[]  = { 0.00, 0.20, 0.44, 0.66, 0.82, 0.94, 1.00 };
-    NSMutableArray *vals = [NSMutableArray arrayWithCapacity:7];
-    NSMutableArray *ks   = [NSMutableArray arrayWithCapacity:7];
-    for (int i = 0; i < 7; i++) {
-        CGPoint p = CGPointMake(from.x + (to.x - from.x) * prog[i],
-                                from.y + (to.y - from.y) * prog[i]);
-        [vals addObject:[NSValue valueWithCGPoint:p]];
-        [ks addObject:@(times[i])];
-    }
-
-    CAKeyframeAnimation *shift =
-        [CAKeyframeAnimation animationWithKeyPath:@"position"];
-    shift.values = vals;
-    shift.keyTimes = ks;
-    shift.duration = kLKSJellyDuration;
-    shift.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    return shift;
-}
-
-/// 球自己的形变：起步被「甩」长，飞出去的过程中横向拉长、纵向收窄，
-/// 落地那一下押扁，再两次小震荡收住。等比缩放没有方向感 —— 球在轨道上
-/// 跑起来必须沿运动方向变形，才像被弹过去，而不是原地被捏。
-static void LKSPlayWeatherJelly(CALayer *knob, CGFloat targetOpacity) {
-    [knob removeAnimationForKey:@"lks.jelly"];
-    CAKeyframeAnimation *pop =
-        [CAKeyframeAnimation animationWithKeyPath:@"transform"];
-    // 0.62s 摊在 8 帧上：0.12 甩到 1.12/0.915，0.62 落地压到 0.89/1.10。
-    // 落地帧刻意比位移的「过冲最大点」(0.52) 稍晚 —— 球先冲过终点再被拉回来，
-    // 押扁要发生在它「往回走」的那一刻，早了像撞墙、晚了像在漂。
-    pop.values = @[
-        [NSValue valueWithCATransform3D:CATransform3DIdentity],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.120, 0.915, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.020, 0.990, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.070, 0.945, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.890, 1.100, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.040, 0.975, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.990, 1.005, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DIdentity]
-    ];
-    pop.keyTimes = @[ @0.0, @0.12, @0.28, @0.44, @0.62, @0.76, @0.88, @1.0 ];
-    pop.duration = kLKSWeatherDuration;
-    pop.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    [knob addAnimation:pop forKey:@"lks.jelly"];
-
-    // 换图那一帧硬切会很利，0.12s 淡进来把缝糊住。
-    [knob removeAnimationForKey:@"lks.jellyDim"];
-    CAKeyframeAnimation *dim = [CAKeyframeAnimation animationWithKeyPath:@"opacity"];
-    dim.values = @[ @0.55, @(targetOpacity) ];
-    dim.keyTimes = @[ @0.0, @1.0 ];
-    dim.duration = 0.12;
-    dim.timingFunction = LKSShiftTiming();
-    [knob addAnimation:dim forKey:@"lks.jellyDim"];
-}
-
-/// 晴雨凝珠的位移：球从一端弹到另一端。
-///
-/// 和碗中星野一样用关键帧而不是 CABasicAnimation —— 区别在这条曲线带
-/// **过冲**：0.52 处冲到 108%，然后 96.8% 回撤、101% 再收。球越过终点
-/// 被拽回来那一下，就是「QQ 弹弹」的来源；单纯 easeOut 只会是滑过去停住。
-static CAKeyframeAnimation *LKSWeatherShiftAnimation(CGPoint from, CGPoint to) {
-    CGFloat times[] = { 0.00, 0.12, 0.30, 0.52, 0.68, 0.84, 1.00 };
-    CGFloat prog[]  = { 0.00, 0.34, 0.72, 1.08, 0.968, 1.010, 1.00 };
-    NSMutableArray *vals = [NSMutableArray arrayWithCapacity:7];
-    NSMutableArray *ks   = [NSMutableArray arrayWithCapacity:7];
-    for (int i = 0; i < 7; i++) {
-        CGPoint p = CGPointMake(from.x + (to.x - from.x) * prog[i],
-                                from.y + (to.y - from.y) * prog[i]);
-        [vals addObject:[NSValue valueWithCGPoint:p]];
-        [ks addObject:@(times[i])];
-    }
-    CAKeyframeAnimation *shift = [CAKeyframeAnimation animationWithKeyPath:@"position"];
-    shift.values = vals;
-    shift.keyTimes = ks;
-    shift.duration = kLKSWeatherDuration;
-    shift.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionLinear];
-    return shift;
 }
 
 /// 在滑块里按名字找子层（找不到就建）。写轮眼/日月星辰以前用
@@ -1538,9 +1419,8 @@ static void LKSDrawSwitch(UISwitch *sw) {
     // 其它主题继续直接落位，保持 3.3.0 之前验证过的观感。
     // 3.8.0：所有主题都允许过渡动画（仍然只在「用户亲手点的这一行 + 几何没变」
     // 两道闸都通过时放行），只是各主题的节奏不同：
-    //   · 碗中星野 / 晴雨凝珠：沿用各自的果冻 / Q 弹动画；
-    //   · 日蚀：0.95s 慢滑 + 环外亮晕与日月底色在中段翻；
-    //   · 其余主题：0.75s 对称缓入缓出的慢滑 + 底色交叉淡入。
+    //   · 全部主题（3.8.2 起）：0.95s 慢滑 + 果冻拉伸回弹；
+    //   · 日蚀额外保留环外亮晕与日月底色在中段翻。
     BOOL animateShift = (userTouched && sameGeometry);
     if (!animateShift) (void)userTouched;   // 令牌仍然消费掉（取用即焚）
 
@@ -1790,28 +1670,17 @@ static void LKSDrawSwitch(UISwitch *sw) {
         }
     }
 
-    BOOL weatherShift = (theme == LKSThemeGlassWeather) && willMorph;
-    BOOL pikaShift = (theme == LKSThemePikaBowl) && willMorph;
-    if (weatherShift) {
-        // 位移带 8% 过冲 + 沿运动方向的拉伸/落地压扁，两者同时起步、同时收尾。
-        if (!CGPointEqualToPoint(fromCenter, knob.position)) {
-            [knob addAnimation:LKSWeatherShiftAnimation(fromCenter, knob.position)
-                        forKey:@"lks.shift"];
-        }
-        LKSPlayWeatherJelly(knob, knob.opacity);
-    } else if (pikaShift && !CGPointEqualToPoint(fromCenter, knob.position)) {
-        // 碗中星野：球一边缩一边被甩到终点，两段动画同时起步、同时收尾。
-        // 不叠残影层 —— 灰影会一直压着轨道，实机上比硬切脏得多。
-        [knob addAnimation:LKSJellyShiftAnimation(fromCenter, knob.position)
-                    forKey:@"lks.shift"];
-        LKSPlayJellyPop(knob, knob.opacity);
-    } else if (willMorph && !CGPointEqualToPoint(fromCenter, knob.position)) {
-        // 3.8.0：其余所有主题统一走慢滑 —— 日蚀 0.95s，别的主题 0.75s，
-        // 同一条对称 ease-in-out 曲线。显式动画不受 disableActions 影响。
+    // 3.8.2：全部主题（含碗中星野、晴雨凝珠、日蚀）统一走方案 C「果冻拉伸」：
+    // 0.95s 慢滑 + 滑行途中横向拉长/压扁再回弹。显式动画不受 disableActions 影响。
+    if (willMorph && !CGPointEqualToPoint(fromCenter, knob.position)) {
         CFTimeInterval glide = (theme == LKSThemeEclipse)
                                    ? kLKSEclipseDuration : kLKSGlideDuration;
+        // 按压脉冲（昼夜琉璃）也挂在 transform 上，先摘掉免得和果冻抢占同一条 keyPath。
+        [knob removeAnimationForKey:@"lks.press"];
         [knob addAnimation:LKSGlideShiftAnimation(fromCenter, knob.position, glide)
                     forKey:@"lks.shift"];
+        [knob addAnimation:LKSGlideJellyAnimation(glide)
+                    forKey:@"lks.glideJelly"];
     } else {
         // 非用户触发的落位：摘掉残留的位移、按压和弹性动画。
         // 上一颗球的 lks.shift 还挂在 layer 上时，cell 被复用给另一行，
@@ -1821,6 +1690,7 @@ static void LKSDrawSwitch(UISwitch *sw) {
         [knob removeAnimationForKey:@"lks.pressDim"];
         [knob removeAnimationForKey:@"lks.jelly"];
         [knob removeAnimationForKey:@"lks.jellyDim"];
+        [knob removeAnimationForKey:@"lks.glideJelly"];
         knob.transform = CATransform3DIdentity;
     }
     LKSUpdateSharinganTomoe(knob, theme, side, haveTexture);
