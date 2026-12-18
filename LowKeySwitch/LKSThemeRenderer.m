@@ -4101,7 +4101,11 @@ static UIBezierPath *LKSGlassTomoePath24(void) {
 
     // 与注入层共用同一个系数，避免预览和真机滑块大小不一致。
     CGFloat side = kLKSTrackSize.height * [self knobScaleForTheme:theme];
-    CGFloat centerX = kLKSTrackSize.width - kLKSTrackSize.height / 2;
+    // 预览图取的是开态纹理；日蚀的「开」在左侧（圆环罩住太阳），
+    // 与注入层的翻转规则保持一致，设置页里的预览才不会左右颠倒。
+    CGFloat centerX = (theme == LKSThemeEclipse)
+                          ? (kLKSTrackSize.height / 2)
+                          : (kLKSTrackSize.width - kLKSTrackSize.height / 2);
     [knob drawInRect:CGRectMake(centerX - side / 2,
                                 (kLKSTrackSize.height - side) / 2, side, side)];
 

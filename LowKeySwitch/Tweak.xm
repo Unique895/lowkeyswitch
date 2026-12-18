@@ -1567,6 +1567,12 @@ static void LKSDrawSwitch(UISwitch *sw) {
         CGFloat cx = (on ? 36.6 : 12.9) * s;
         endX = rtl ? (w - cx) : cx;
     }
+    // 日蚀的「开」在左：参考视频里关态（夜幕）圆环停在右侧罩住月亮，
+    // 打开（日光）后缓缓滑到左侧罩住太阳。和系统默认的「开在右」相反，
+    // 这里按主题自己的语义翻转两端；RTL 下镜像规则不变。
+    if (theme == LKSThemeEclipse) {
+        endX = (on != rtl) ? (h / 2.0) : (w - h / 2.0);
+    }
 
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
