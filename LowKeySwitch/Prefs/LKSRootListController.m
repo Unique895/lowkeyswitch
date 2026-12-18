@@ -1,338 +1,354 @@
-//
-//  LKSRootListController.m
-//  低调开关 - 主控制板面
-//
-//  1.3.0：界面结构照搬参考插件的 Root.plist：
-//    运行设置（总开关） / 样式外观（当前样式 → 功能界面） /
-//    应用更改（注销桌面） / 低调开关（版本）
-//  真正的样式列表 + 实时预览放在 LKSStylePreviewController 子页面，
-//  不再把三套主题平铺在主页上。
-//
-//  交互仍然用自绘 UITableView + 真实 UISwitch：1.0.4 的 PSSwitchCell
-//  在 rootless iOS 16 上出现过「点了没反应」，那条链路不碰。
-//
-
 #import "LKSRootListController.h"
-#import "LKSCells.h"
-#import "LKSSettingsHeaderView.h"
-#import "LKSStylePreviewController.h"
-#import "LKSDiagnosticController.h"
 #import "LKSThemeRenderer.h"
 #import "LKSPrefs.h"
-
 #import <UIKit/UIKit.h>
-#import <spawn.h>
-#include <stdlib.h>
-#include <math.h>
 
-#define LKS_VERSION @"2.1.1"
+// 主题行右侧开关的 tag 基址（0x4C4B53 已被「全局开关」占用，避开）
+static const NSInteger kLKSThemeSwitchTagBase = 0x4C4B60;
 
-extern char **environ;
+// 行高与左右边距。集中定义，保证分区头、正文、分隔线三者严格对齐。
+static const CGFloat kLKSRowHeight = 52.0;
+static const CGFloat kLKSSideInset = 16.0;
 
-typedef NS_ENUM(NSInteger, LKSSection) {
-    LKSSectionMaster = 0,   // 运行设置
-    LKSSectionStyle,        // 样式外观 → 功能界面
-    LKSSectionApply,        // 应用更改
-    LKSSectionAbout,        // 低调开关
-    LKSSectionCount
-};
-
-@interface LKSRootListController () <UITableViewDataSource, UITableViewDelegate>
-@end
-
-@implementation LKSRootListController {
-    UITableView            *_table;
-    LKSSettingsHeaderView  *_headerView;
-    BOOL                    _masterOn;
-    NSInteger               _theme;          // -1 表示尚未选择
+// 3.7.9：页面必须有不透明底色。
+// 3.7.0 起为了去掉系统分组卡片，把 table 和 cell 全设成了 clearColor，
+// 整个页面就没有任何一层挡在导航容器的底层内容之上：
+//   · 静止时透过页面看到的是被过渡压暗的上一层视图，整页发灰；
+//   · 返回手势时上一页内容从底下滑进来，会和本页文字叠在一起。
+// 这里用显式动态颜色给容器铺一层不透明底（浅色 #F2F2F7 / 深色纯黑），
+// 与系统分组背景一致，同时不依赖系统色在玻璃/材质上下文里的解析结果。
+static UIColor *LKSOpaquePageBackground(void) {
+    return [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *tc) {
+        if (tc.userInterfaceStyle == UIUserInterfaceStyleDark) {
+            return [UIColor colorWithRed:0.0 green:0.0 blue:0.0 alpha:1.0];
+        }
+        return [UIColor colorWithRed:242.0 / 255.0
+                               green:242.0 / 255.0
+                                blue:247.0 / 255.0
+                               alpha:1.0];
+    }];
 }
 
-#pragma mark - 状态
+@interface LKSRootListController () <UITableViewDataSource, UITableViewDelegate>
+@property (nonatomic, strong) UITableView *table;
+@property (nonatomic, assign) BOOL masterOn;
+@property (nonatomic, assign) NSInteger theme;
+@end
+
+@implementation LKSRootListController
 
 - (void)loadState {
     LKSPrefsMigrateIfNeeded();
     _masterOn = LKSPrefsEnabled();
     NSInteger theme = LKSPrefsTheme();
-    if (theme < 0 || theme >= (NSInteger)[LKSThemeRenderer themeCount]) theme = -1;
-    _theme = theme;
+    // 主题被删掉时，原来存下的编号会失效 —— 回退到表里的第一个，不会崩。
+    _theme = [LKSThemeRenderer isValidTheme:theme]
+                 ? theme : (NSInteger)[LKSThemeRenderer themeAtIndex:0];
 }
 
-#pragma mark - 视图
-
 - (void)loadView {
-    UITableView *table = [[UITableView alloc] initWithFrame:CGRectZero
-                                                      style:UITableViewStyleInsetGrouped];
+    // 3.7.9：self.view 改成不透明容器，表格（保持透明）铺在上面。
+    // 原来直接把 table 当 self.view 且背景透明，页面没有底色，
+    // 返回时上一页会透过来，静止时整页发灰。
+    UIView *root = [[UIView alloc] initWithFrame:CGRectZero];
+    root.backgroundColor = LKSOpaquePageBackground();
+    root.opaque = YES;
+    root.clipsToBounds = YES;
+    self.view = root;
+
+    UITableView *table = [[UITableView alloc] initWithFrame:root.bounds style:UITableViewStylePlain];
+    table.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     table.dataSource = self;
     table.delegate = self;
-    table.rowHeight = 60.0;
-    table.backgroundColor = [UIColor systemGroupedBackgroundColor];
+    // 2.7.0：回到「一行一个名字」。
+    // 2.6.9 在每行左侧画了一条 38×22 的主题色胶囊，右边又跟一颗真开关，
+    // 一颗真开关能把主题讲清楚，左边那排彩色胶囊纯属重复，还把文字挤到
+    // 56pt 之外；再配上一句副标题，行高被撑到 68pt，一屏只装得下五行。
+    // 现在每行只有「主题名 + 该主题的真实开关」。
+    table.rowHeight = kLKSRowHeight;
+    table.backgroundColor = [UIColor clearColor];
+    table.separatorStyle = UITableViewCellSeparatorStyleSingleLine;
+    // separatorColor 会随深浅色自动适配；写死某个灰度在另一种模式下就消失。
+    table.separatorColor = [UIColor separatorColor];
+    table.separatorInset = UIEdgeInsetsMake(0, kLKSSideInset, 0, 0);
     table.keyboardDismissMode = UIScrollViewKeyboardDismissModeOnDrag;
-    self.view = table;
+    // 2.7.1：分组标题去掉了，上下间距改由 header 高度精确给出，
+    // 系统那层额外的 topPadding 必须归零，否则两处叠加会飘。
+    table.sectionHeaderTopPadding = 0.0;
+    table.tableFooterView = [self lks_makeTableFooter];
+    [root addSubview:table];
     _table = table;
+}
+
+// 页面底部的署名与标语。
+// 用 tableFooterView 而不是某个分组的 footer：它固定在表格内容末尾，
+// 分组怎么增删都不会把这两行挤到尴尬的位置。
+- (UIView *)lks_makeTableFooter {
+    CGFloat w = [UIScreen mainScreen].bounds.size.width;
+    UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 96)];
+    footer.backgroundColor = [UIColor clearColor];
+
+    UILabel *author = [[UILabel alloc] initWithFrame:CGRectMake(0, 24, w, 18)];
+    author.text = @"作者:低调";
+    author.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    author.textAlignment = NSTextAlignmentCenter;
+    author.textColor = [UIColor secondaryLabelColor];
+    author.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [footer addSubview:author];
+
+    UILabel *slogan = [[UILabel alloc] initWithFrame:CGRectMake(0, 46, w, 18)];
+    slogan.text = @"不要为了越狱放弃升级的快乐";
+    slogan.font = [UIFont systemFontOfSize:12.0];
+    slogan.textAlignment = NSTextAlignmentCenter;
+    slogan.textColor = [UIColor tertiaryLabelColor];
+    slogan.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [footer addSubview:slogan];
+
+    // 2.6.3：把版本号直接显示出来。装没装上、是不是新包，一眼就能看见，
+    // 不用再去翻日志里的 ctor 行反推。
+    NSString *ver = [[NSBundle bundleForClass:[self class]]
+                     objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"?";
+    UILabel *version = [[UILabel alloc] initWithFrame:CGRectMake(0, 68, w, 16)];
+    version.text = [NSString stringWithFormat:@"版本 %@", ver];
+    version.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightRegular];
+    version.textAlignment = NSTextAlignmentCenter;
+    version.textColor = [UIColor quaternaryLabelColor];
+    version.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+    [footer addSubview:version];
+
+    return footer;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-
     [self loadState];
-
-    // 设置页一打开就把状态发布成 notify，注入层与这里读到的永远是同一份。
     LKSPrefsPublishState(_masterOn, _theme);
-
     self.title = @"低调开关";
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-
-    _headerView = [[LKSSettingsHeaderView alloc] initWithFrame:CGRectMake(0, 0, 320, 164)];
-    _headerView.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    _table.tableHeaderView = _headerView;
-
-    [self updateHeader];
-    _table.sectionHeaderTopPadding = 12.0;
-}
-
-- (void)viewWillAppear:(BOOL)animated {
-    [super viewWillAppear:animated];
-    // 从功能界面返回时把新选的主题同步回来。
-    [self loadState];
-    [_table reloadData];
-    [self updateHeader];
 }
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    if (!_headerView) return;
-    // 只有宽度真的变了才重新挂 header，否则会触发「布局 → 再布局」死循环。
-    CGFloat width = CGRectGetWidth(_table.bounds);
-    if (fabs(width - CGRectGetWidth(_headerView.frame)) < 0.5) return;
-    CGRect frame = _headerView.frame;
-    frame.size.width = width;
-    _headerView.frame = frame;
-    _table.tableHeaderView = _headerView;
-}
-
-- (NSString *)currentStyleName {
-    if (_theme >= 0 && _theme < (NSInteger)[LKSThemeRenderer themeCount]) {
-        return [LKSThemeRenderer nameForTheme:(LKSTheme)_theme];
-    }
-    return @"未选择";
-}
-
-- (void)updateHeader {
-    NSInteger count = (NSInteger)[LKSThemeRenderer themeCount];
-    if (_theme >= 0 && _theme < count) {
-        NSString *name = [LKSThemeRenderer nameForTheme:(LKSTheme)_theme];
-        _headerView.subtitle = [LKSThemeRenderer detailForTheme:(LKSTheme)_theme];
-        _headerView.badge = [NSString stringWithFormat:@"v%@ · %@", LKS_VERSION,
-                             _masterOn ? [NSString stringWithFormat:@"已生效 · %@", name]
-                                       : [NSString stringWithFormat:@"未启动 · 已选 %@", name]];
-        [_headerView setPreviewImage:[LKSThemeRenderer previewImageForTheme:(LKSTheme)_theme]];
-    } else {
-        _headerView.subtitle = @"三套手工绘制的开关主题";
-        _headerView.badge = [NSString stringWithFormat:@"v%@ · %@", LKS_VERSION,
-                             _masterOn ? @"已开启 · 尚未选择主题" : @"未启动"];
-        [_headerView setPreviewImage:[LKSThemeRenderer previewImageForTheme:LKSThemeSharingan]];
+    // tableFooterView 不会自动跟随表格宽度，这里按实际宽度补一次，
+    // 免得在分屏 / 横屏下两行文字偏到一边。
+    UIView *footer = self.table.tableFooterView;
+    if (footer) {
+        CGRect f = footer.frame;
+        f.size.width = self.table.bounds.size.width;
+        footer.frame = f;
     }
 }
 
-#pragma mark - 数据源
-
-- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return LKSSectionCount;
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    // 3.7.9：系统偶尔会把推入页面的底色改回透明，每次出现时重新压一次不透明底，
+    // 保证返回 / 再次进入时页面始终是实心背景，不会再透出底层页面。
+    [self lks_applyOpaqueBackground];
+    [self loadState];
+    [self.table reloadData];
 }
+
+- (void)lks_applyOpaqueBackground {
+    self.view.backgroundColor = LKSOpaquePageBackground();
+    self.view.opaque = YES;
+    self.view.alpha = 1.0;
+    if (self.table.superview != self.view) {
+        [self.view addSubview:self.table];
+    }
+    self.table.frame = self.view.bounds;
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    // 「低调开关」分组两行：版本 + 诊断报告。
-    if (section == LKSSectionAbout) return 2;
-    return 1;   // 其余分组各一行，与参考 Root.plist 一致
+    return section == 1 ? (NSInteger)[LKSThemeRenderer themeCount] : 1;
 }
 
-- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
-    switch (section) {
-        case LKSSectionMaster: return @"运行设置";
-        case LKSSectionStyle:  return @"样式外观";
-        case LKSSectionApply:  return @"应用更改";
-        case LKSSectionAbout:  return @"低调开关";
-        default:               return nil;
-    }
+// 2.7.1：分组标题整块删除 —— 那四个字在说一件用户已经知道的事，
+// 还独占一行 36pt。现在只留一块透明占位撑出组间距：
+// 页面顶部 14pt 起步，总开关与七款主题之间 28pt，靠留白分组，不靠文字。
+- (UIView *)tableView:(UITableView *)tableView viewForHeaderInSection:(NSInteger)section {
+    UIView *gap = [[UIView alloc] initWithFrame:CGRectMake(0, 0, tableView.bounds.size.width, 1.0)];
+    gap.backgroundColor = [UIColor clearColor];
+    return gap;
 }
 
-- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    switch (section) {
-        case LKSSectionMaster:
-            return @"默认关闭，需要手动打开。开启后主题会应用到系统 App 与第三方 App 内的开关；桌面、控制中心与锁屏保持系统原生外观。";
-        case LKSSectionStyle:
-            return @"点进「当前样式」可以逐套实时预览开关效果，选中后立即生效，通常不需要注销。";
-        case LKSSectionApply:
-            return @"主题已经即时生效。只有个别 App 仍在显示旧样式时，才需要注销一次让它重新加载。";
-        case LKSSectionAbout:
-            return @"支持 iOS 16.0 - 17.0 · rootless / rootful · 三套自绘主题";
-        default:
-            return nil;
-    }
+- (CGFloat)tableView:(UITableView *)tableView heightForHeaderInSection:(NSInteger)section {
+    return section == 1 ? 28.0 : 14.0;
 }
 
-- (CGFloat)tableView:(UITableView *)tableView heightForRowAtIndexPath:(NSIndexPath *)indexPath {
-    return indexPath.section == LKSSectionAbout ? 44.0 : 60.0;
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section { return nil; }
+
+// 一个 cell 的「选中 / 未选中」外观，cellForRow 和 syncThemeSwitches 共用，
+// 避免两处各写一套后慢慢跑偏。
+// 2.7.0：只用字重区分。文字统一 labelColor，只有当前那一行加粗 ——
+// 用灰色把六行压暗，会让人以为它们是禁用项。
+- (void)lks_styleCell:(UITableViewCell *)cell
+                 theme:(LKSTheme)theme
+              selected:(BOOL)selected {
+    (void)theme;
+    cell.textLabel.font = [UIFont systemFontOfSize:17.0
+                                            weight:(selected ? UIFontWeightSemibold
+                                                             : UIFontWeightRegular)];
+    cell.textLabel.textColor = [UIColor labelColor];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
-    switch (indexPath.section) {
-        case LKSSectionMaster: {
-            LKSSwitchCell *cell = (LKSSwitchCell *)[self reusableCellOfClass:[LKSSwitchCell class]
-                                                                  identifier:@"master"];
-            [cell configureTitle:@"启用全局动态开关"
-                        subtitle:_masterOn ? @"已开启，主题将应用到全部开关" : @"已关闭，使用系统原生开关"
-                         preview:[self powerIcon]];
-            [cell setRowEnabled:YES];
-            [cell setOn:_masterOn animated:NO];
-            __weak typeof(self) weakSelf = self;
-            cell.onToggle = ^(BOOL on) { [weakSelf handleMasterChanged:on]; };
-            return cell;
-        }
-        case LKSSectionStyle: {
-            LKSDetailCell *cell = (LKSDetailCell *)[self reusableCellOfClass:[LKSDetailCell class]
-                                                                  identifier:@"style"];
-            [cell configureTitle:@"当前样式" value:[self currentStyleName]];
-            return cell;
-        }
-        case LKSSectionApply: {
-            LKSActionCell *cell = (LKSActionCell *)[self reusableCellOfClass:[LKSActionCell class]
-                                                                  identifier:@"action"];
-            // 参考 PSButtonCell 的 isDestructive 语义：红色警示按钮。
-            [cell configureTitle:@"注销桌面并应用" accent:[UIColor systemRedColor]];
-            return cell;
-        }
-        case LKSSectionAbout: {
-            if (indexPath.row == 0) {
-                LKSValueCell *cell = (LKSValueCell *)[self reusableCellOfClass:[LKSValueCell class]
-                                                                    identifier:@"value"];
-                [cell configureTitle:@"版本" value:LKS_VERSION];
-                return cell;
-            }
-            // 第二行：诊断报告入口（用带箭头的 detail cell）。
-            LKSDetailCell *cell = (LKSDetailCell *)[self reusableCellOfClass:[LKSDetailCell class]
-                                                                  identifier:@"diag"];
-            [cell configureTitle:@"诊断报告" value:@"查看状态与日志"];
-            return cell;
-        }
-        default: {
-            LKSValueCell *cell = (LKSValueCell *)[self reusableCellOfClass:[LKSValueCell class]
-                                                                identifier:@"value"];
-            [cell configureTitle:@"版本" value:LKS_VERSION];
-            return cell;
-        }
-    }
-}
-
-- (UIImage *)powerIcon {
-    UIImage *symbol = [UIImage systemImageNamed:@"power"];
-    if (!symbol) return nil;
-    return [symbol imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
-}
-
-- (UITableViewCell *)reusableCellOfClass:(Class)cls identifier:(NSString *)identifier {
-    UITableViewCell *cell = [_table dequeueReusableCellWithIdentifier:identifier];
+    // 两个分组现在结构完全一致（单行标题 + 右侧开关），共用一个复用池。
+    static NSString * const identifier = @"lks-row";
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:identifier];
     if (!cell) {
-        cell = [[cls alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:identifier];
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault
+                                      reuseIdentifier:identifier];
+        cell.backgroundColor = [UIColor clearColor];
+        cell.contentView.backgroundColor = [UIColor clearColor];
+        cell.selectedBackgroundView = [[UIView alloc] init];
+        cell.selectedBackgroundView.backgroundColor = [UIColor clearColor];
     }
+    // 复用时可能带着上一行的图（外部改过就清掉），这里保险归零。
+    cell.imageView.image = nil;
+
+    if (indexPath.section == 0) {
+        cell.textLabel.text = @"全局开关";
+        cell.textLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
+        cell.textLabel.textColor = [UIColor labelColor];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
+        UISwitch *toggle = (UISwitch *)cell.accessoryView;
+        if (![toggle isKindOfClass:[UISwitch class]]) {
+            toggle = [self lks_makeSwitch];
+            cell.accessoryView = toggle;
+        }
+        toggle.tag = 0x4C4B53;
+        // 清除标识：这一颗要按全局当前主题渲染。
+        toggle.accessibilityIdentifier = nil;
+        toggle.on = _masterOn;
+        [toggle removeTarget:self action:NULL forControlEvents:UIControlEventAllEvents];
+        [toggle addTarget:self action:@selector(masterChanged:) forControlEvents:UIControlEventValueChanged];
+    } else {
+        // 行号只表示「表里第几个」，主题编号从注册表取 —— 中间删掉一个主题，
+        // 后面的行会自动往前补，不会错位。
+        LKSTheme themeAtRow = [LKSThemeRenderer themeAtIndex:(NSUInteger)indexPath.row];
+        BOOL selected = (_theme == (NSInteger)themeAtRow);
+
+        cell.textLabel.text = [LKSThemeRenderer nameForTheme:themeAtRow];
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+
+        [self lks_styleCell:cell theme:themeAtRow selected:selected];
+
+        UISwitch *toggle = (UISwitch *)cell.accessoryView;
+        if (![toggle isKindOfClass:[UISwitch class]]) {
+            toggle = [self lks_makeSwitch];
+            cell.accessoryView = toggle;
+        }
+        toggle.tag = kLKSThemeSwitchTagBase + indexPath.row;
+        // 2.6.9 的核心：告诉注入层「这一颗用第几个主题渲染」。
+        // 注入层解析 accessibilityIdentifier 里的编号，两个二进制因此能对上话，
+        // 不必共享任何符号（也不怕类名混淆）。
+        toggle.accessibilityIdentifier =
+            [NSString stringWithFormat:@"lks.preview.%ld", (long)themeAtRow];
+        toggle.on = selected;
+        [toggle removeTarget:self action:NULL forControlEvents:UIControlEventAllEvents];
+        [toggle addTarget:self action:@selector(themeSwitchChanged:)
+         forControlEvents:UIControlEventValueChanged];
+    }
+    // 创建时就透明,避免首帧闪出白底
+    cell.backgroundColor = [UIColor clearColor];
+    cell.contentView.backgroundColor = [UIColor clearColor];
+    cell.backgroundView = nil;
+    cell.selectedBackgroundView = [[UIView alloc] init];
+    cell.selectedBackgroundView.backgroundColor = [UIColor clearColor];
     return cell;
 }
 
-#pragma mark - 交互
+// 分组圆角卡片彻底透明:
+// cell 本身、contentView、系统给的圆角 backgroundView、选中背景全部清掉。
+// 用 willDisplayCell 兜底 —— cell 是复用的,只在 cellForRow 里设一次,
+// 复用时系统可能把圆角白底重新挂回来,这里在「即将显示」时再压一次透明。
+- (void)tableView:(UITableView *)tableView willDisplayCell:(UITableViewCell *)cell
+forRowAtIndexPath:(NSIndexPath *)indexPath {
+    cell.backgroundColor = [UIColor clearColor];
+    cell.contentView.backgroundColor = [UIColor clearColor];
+    cell.backgroundView = nil;
+    cell.selectedBackgroundView = [[UIView alloc] init];
+    cell.selectedBackgroundView.backgroundColor = [UIColor clearColor];
+    for (UIView *sub in cell.contentView.subviews) sub.backgroundColor = [UIColor clearColor];
+}
+
+#pragma mark - 主题行
+
+// 全局开关与主题行开关必须完全一致：同一个原生尺寸（51×31）、同一个开启色、
+// 不做任何缩放。统一由这里创建，避免两处参数各写一遍后慢慢跑偏。
+// CGAffineTransformIdentity 是给复用 cell 兜底的：若某个 cell 曾被外部改过
+// transform，重新取用时会恢复原尺寸。
+- (UISwitch *)lks_makeSwitch {
+    UISwitch *toggle = [[UISwitch alloc] initWithFrame:CGRectMake(0, 0, 51, 31)];
+    toggle.transform = CGAffineTransformIdentity;
+    toggle.onTintColor = [UIColor systemBlueColor];
+    return toggle;
+}
+
+- (void)masterChanged:(UISwitch *)toggle {
+    _masterOn = toggle.on;
+    LKSPrefsSetEnabled(_masterOn);
+    LKSPrefsPublishState(_masterOn, _theme);
+}
+
+// 切换主题：写 prefs → 通知 SpringBoard → 同步所有可见行的开关。
+// 开关是单选语义，打开一个就要把其它的关掉。
+- (void)applyThemeAtIndex:(NSInteger)row {
+    if (row < 0 || row >= (NSInteger)[LKSThemeRenderer themeCount]) return;
+    LKSTheme theme = [LKSThemeRenderer themeAtIndex:(NSUInteger)row];
+    if (![LKSThemeRenderer isValidTheme:theme]) return;
+    if ((NSInteger)theme != _theme) {
+        _theme = (NSInteger)theme;
+        LKSPrefsSetTheme(_theme);
+        LKSPrefsPublishState(_masterOn, _theme);
+    }
+    [self syncThemeSwitches];
+}
+
+// 2.7.0：除开关的 on/off，还要同步「字重」——
+// 否则点了行只看到右侧球位移，文字仍停在旧的那一行，看着像没切过去。
+- (void)syncThemeSwitches {
+    for (UITableViewCell *cell in self.table.visibleCells) {
+        NSIndexPath *ip = [self.table indexPathForCell:cell];
+        if (ip.section != 1) continue;
+        LKSTheme themeAtRow = [LKSThemeRenderer themeAtIndex:(NSUInteger)ip.row];
+        BOOL shouldOn = ((NSInteger)themeAtRow == _theme);
+        [self lks_styleCell:cell theme:themeAtRow selected:shouldOn];
+        if (![cell.accessoryView isKindOfClass:[UISwitch class]]) continue;
+        UISwitch *sw = (UISwitch *)cell.accessoryView;
+        if (sw.on != shouldOn) [sw setOn:shouldOn animated:YES];
+    }
+}
+
+- (void)themeSwitchChanged:(UISwitch *)toggle {
+    NSInteger row = toggle.tag - kLKSThemeSwitchTagBase;
+    if (row < 0 || row >= (NSInteger)[LKSThemeRenderer themeCount]) return;
+    LKSTheme themeAtRow = [LKSThemeRenderer themeAtIndex:(NSUInteger)row];
+
+    if (!toggle.on) {
+        // 关掉开关等于「取消选中」，但开关必须有一个是开的：
+        // 当前主题那一行恢复成开，其它行本来就不该是开。
+        [toggle setOn:((NSInteger)themeAtRow == _theme) animated:YES];
+        return;
+    }
+    [self applyThemeAtIndex:row];
+}
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-
-    if (indexPath.section == LKSSectionStyle) {
-        LKSStylePreviewController *preview = [[LKSStylePreviewController alloc] init];
-        [self.navigationController pushViewController:preview animated:YES];
-        return;
-    }
-    if (indexPath.section == LKSSectionApply) {
-        [self respring];
-        return;
-    }
-    if (indexPath.section == LKSSectionAbout && indexPath.row == 1) {
-        // 每次进入诊断页都重新发布一次状态，保证 notify 通道一定有值可读。
-        LKSPrefsPublishState(_masterOn, _theme);
-        LKSDiagnosticController *diag = [[LKSDiagnosticController alloc] init];
-        [self.navigationController pushViewController:diag animated:YES];
-        return;
+    if (indexPath.section == 1) {
+        [self applyThemeAtIndex:indexPath.row];
     }
 }
 
-- (void)handleMasterChanged:(BOOL)on {
-    _masterOn = on;
-
-    // 打开总开关时如果还没选过主题，自动选中第一个，避免「开着却没效果」。
-    if (on && _theme < 0) {
-        _theme = 0;
-        LKSPrefsSetTheme(_theme);
-    }
-    LKSPrefsSetEnabled(on);
-    LKSPrefsPublishState(_masterOn, _theme);
-
-    [self applyStateAnimated:YES];
-}
-
-/// 把内存状态刷到界面上（不重建 cell，避免开关闪一下再回弹）。
-- (void)applyStateAnimated:(BOOL)animated {
-    LKSSwitchCell *masterCell = (LKSSwitchCell *)[_table cellForRowAtIndexPath:
-                                                      [NSIndexPath indexPathForRow:0 inSection:LKSSectionMaster]];
-    if (masterCell) {
-        [masterCell setOn:_masterOn animated:animated];
-        [masterCell configureTitle:@"启用全局动态开关"
-                          subtitle:_masterOn ? @"已开启，主题将应用到全部开关" : @"已关闭，使用系统原生开关"
-                           preview:[self powerIcon]];
-    }
-
-    LKSDetailCell *styleCell = (LKSDetailCell *)[_table cellForRowAtIndexPath:
-                                                     [NSIndexPath indexPathForRow:0 inSection:LKSSectionStyle]];
-    [styleCell configureTitle:@"当前样式" value:[self currentStyleName]];
-
-    [self updateHeader];
-}
-
-#pragma mark - 兼容
-
-// 某些 PreferenceLoader 版本会对推入的控制器发 reloadSpecifiers。
 - (void)reloadSpecifiers {
     [self loadState];
-    [_table reloadData];
-    [self updateHeader];
+    [self.table reloadData];
 }
 
-- (void)reloadSpecifier:(id)specifier {
-    [self reloadSpecifiers];
-}
-
-#pragma mark - 注销桌面
-
-- (void)respring {
-    NSArray<NSArray *> *attempts = @[
-        @[@"/var/jb/usr/bin/sbreload", @[@"sbreload"]],
-        @[@"/usr/bin/sbreload",        @[@"sbreload"]],
-        @[@"/var/jb/usr/bin/killall",  @[@"killall", @"-9", @"SpringBoard"]],
-        @[@"/usr/bin/killall",         @[@"killall", @"-9", @"SpringBoard"]]
-    ];
-
-    for (NSArray *attempt in attempts) {
-        NSString *path = (NSString *)attempt[0];
-        NSArray *args = (NSArray *)attempt[1];
-        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) continue;
-
-        char **argv = calloc(args.count + 1, sizeof(char *));
-        if (!argv) return;
-        for (NSUInteger i = 0; i < args.count; i++) {
-            argv[i] = (char *)[args[i] UTF8String];
-        }
-        argv[args.count] = NULL;
-
-        pid_t pid = 0;
-        int rc = posix_spawn(&pid, [path UTF8String], NULL, NULL, argv, environ);
-        free(argv);
-        if (rc == 0) return;
-    }
-}
+- (void)reloadSpecifier:(id)specifier { [self reloadSpecifiers]; }
 
 @end

@@ -8,6 +8,8 @@
 		<string>PSLinkCell</string>
 		<key>label</key>
 		<string>低调开关</string>
+		<key>icon</key>
+		<string>icon.png</string>
 		<key>bundle</key>
 		<string>LowKeySwitchPrefs</string>
 		<key>detail</key>
