@@ -3346,11 +3346,10 @@ static void LKSDrawEclipseKnob(CGContextRef ctx, CGRect circle, BOOL on) {
 
 #pragma mark - 17~20 视频预览四款主题（霓虹流光 / 昼夜模式 / 网络状态 / 昼夜场景）
 
-#if !defined(LKS_REGISTRY_ONLY)
 /// 沿胶囊描边铺一条多色渐变环（霓虹流光、网络状态的彩色描边）。
 /// 做法：把胶囊路径转成描边路径并裁进去，再在整张轨道上拉一条斜向多色渐变，
 /// 这样颜色会沿胶囊边缘自然流转，不需要真做 conic-gradient。
-static void LKSGradientCapsuleRing(CGContextRef ctx, CGRect rect, CGFloat inset,
+static void __attribute__((unused)) LKSGradientCapsuleRing(CGContextRef ctx, CGRect rect, CGFloat inset,
                                    CGFloat lineWidth, const unsigned *rgbs,
                                    NSUInteger count, CGFloat alpha) {
     CGRect r = CGRectInset(rect, inset, inset);
@@ -3384,7 +3383,7 @@ static void LKSGradientCapsuleRing(CGContextRef ctx, CGRect rect, CGFloat inset,
 
 /// 粗斜体标签（网络状态的 Online / Offline）。rtl 时把被翻转的坐标再翻回来，
 /// 否则文字会变成镜像。
-static void LKSDrawItalicLabel(CGContextRef ctx, NSString *text, CGFloat cx, CGFloat cy,
+static void __attribute__((unused)) LKSDrawItalicLabel(CGContextRef ctx, NSString *text, CGFloat cx, CGFloat cy,
                                CGFloat size, UIColor *color, BOOL preferSerif) {
     UIFont *font = preferSerif ? [UIFont fontWithName:@"TimesNewRomanPS-BoldItalicMT" size:size]
                                : nil;
@@ -3411,7 +3410,7 @@ static void LKSDrawItalicLabel(CGContextRef ctx, NSString *text, CGFloat cx, CGF
 }
 
 /// 半透玻璃球（昼夜场景的玻璃旋钮）：径向透明渐变 + 内描边 + 高光点。
-static void LKSDrawGlassBall(CGContextRef ctx, CGRect circle) {
+static void __attribute__((unused)) LKSDrawGlassBall(CGContextRef ctx, CGRect circle) {
     CGFloat cx = CGRectGetMidX(circle), cy = CGRectGetMidY(circle);
     CGFloat R  = CGRectGetWidth(circle) / 2.0;
     CGFloat lx = cx - R * 0.30, ly = cy - R * 0.44;
@@ -3442,7 +3441,6 @@ static void LKSDrawGlassBall(CGContextRef ctx, CGRect circle) {
     LKSGlow(ctx, cx - R * 0.34, cy - R * 0.42, R * 0.55, 0xFFFFFF, 0.55);
 }
 
-#endif  // !LKS_REGISTRY_ONLY
 
 // ── 17 霓虹流光
 static void LKSDrawNeonGlowTrack(CGContextRef ctx, CGRect rect, BOOL on) {
