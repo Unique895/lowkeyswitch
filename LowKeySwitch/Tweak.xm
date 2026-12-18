@@ -1393,6 +1393,11 @@ static void LKSDrawSwitch(UISwitch *sw) {
     fingerprint = fingerprint * 131u + (NSUInteger)lround(scale * 100.0);
 
     if (sameGeometry && prev && prev.unsignedIntegerValue == fingerprint) {
+        // 3.8.4：画面已经是最新状态（典型场景：App 的 valueChanged 处理先
+        // reload，把新值同步落位了），这张许可是等不到「旧状态 → 新状态」
+        // 那次绘制了。立刻作废，否则它会滞留 0.35s，等实例被复用到别的
+        // 行时被误消费 —— 又一次「点一个、另一个跟着动」。
+        LKSClearUserValueChanged(sw);
         return;   // 外观与几何都没变，短路（滚动时每帧都走这条）
     }
     // 只有真的要画了才去算行号：LKSRowKeyOf 要遍历父视图并格式化字符串，
@@ -1856,7 +1861,10 @@ static void LKSScheduleResumeAfterTransition(UISwitch *sw) {
 /// 滚动过程里几乎不会产生任何实际绘制。
 static void LKSScheduleSwitch(UISwitch *sw) {
     if (!NSThread.isMainThread) return;
-    if (!sw.window) return;          // 不在窗口上就没有可见性，不画
+    if (!sw.window) {                // 不在窗口上就没有可见性，不画
+        LKSClearUserValueChanged(sw);   // 3.8.4：离屏时不留动画许可
+        return;
+    }
     // 3.7.2：页面正在被弹出时彻底停工（见下方 LKSIsLeavingScreen 的注释）。
     if (LKSIsLeavingScreen(sw)) {
         CALayer *ov = objc_getAssociatedObject(sw, &kLKSOverlayKey);
