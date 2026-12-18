@@ -843,8 +843,10 @@ static BOOL LKSRehandoffGlide(void) {
     UISwitch *cur = LKSVisibleSwitchAtRow(gLKSAnimRowSig);
     if (!cur) return NO;
     if (cur.isOn != gLKSAnimToOn) {
-        // 这一行的最终状态已不是用户切到的那个值（业务改回/滚动错位），收工。
-        LKSStopGlideWatch();
+        // 3.9.2：这是 reload 的正常时序中间态 —— 被点行的实例还没被
+        // 数据模型配置到目标值。旧版在这里直接 StopGlideWatch 放弃，
+        // 动画就永久丢了（打开没特效）。保留看门狗，下一个 16ms tick
+        // 值更新后再补播；超时兜底由 LKSGlideWatchTick 负责。
         return NO;
     }
     gLKSForceReplaySig = gLKSAnimRowSig;
@@ -1905,10 +1907,26 @@ static void LKSDrawSwitch(UISwitch *sw) {
         day.backgroundColor = LKSFallbackOnColor(theme).CGColor;
         day.cornerRadius = h / 2.0;
     }
+    // 3.9.2 —— 逐帧实测定位到的真正根因（前几版一直错在「行身份判定」）：
+    // 打开闹钟时 App 在 valueChanged 之后立刻 reload 整表，本行刚起播的慢滑
+    // 在紧接着的第二次绘制里因为 gestureDone 已置 YES 被当成「非用户触发」，
+    // 落到 else 分支当场 removeAnimation —— 于是「打开瞬间跳变、没有动画」；
+    // 关闭时没有这次 reload，动画能完整播完；第 4 行恰好没重载所以双向正常。
+    // 修法不再猜行身份，而是直接看 layer 上的客观事实：
+    //   · knob 上还挂着 lks.shift → 动画正在播，任何被动重绘都不许碰它；
+    //   · 手势目标值已落位、动画看门狗仍认本行、但 knob 上没有 shift
+    //     → 动画被 reload / overlay 重建弄丢了，当场从对端补播一次。
+    NSArray *knobKeys = knob.animationKeys;
+    BOOL liveShift = [knobKeys containsObject:@"lks.shift"];
+    BOOL settledByGesture = (gLKSAnimActive && gLKSAnimOwner == sw &&
+                             gLKSAnimToOn == on && gLKSAnimRowSig &&
+                             LKSRowSignatureMatches(gLKSAnimRowSig, sw));
+    BOOL replayLostGlide = (settledByGesture && !liveShift);
+
     // 记下这一帧之前 day 的可见度：星轨漫游用它判断「是不是真的从关到开」，
     // 只在这种时候播一次入场动画，滚动重绘不会一遍遍弹。
     CGFloat prevDayOpacity = day.opacity;
-    if (animateShift) {
+    if (animateShift || replayLostGlide) {
         // 每次真正播动画都留一行：不同设备上若再出现「点一个、另一个滑」，
         // 直接看日志里这几行的 row 是不是同一个，就能判断令牌有没有绑错行。
         NSString *rowKey = LKSRowKeyOf(sw);
@@ -1960,8 +1978,9 @@ static void LKSDrawSwitch(UISwitch *sw) {
 
     // 换图之前先记住球原来停在哪，位移关键帧要从那儿起步。
     CGPoint fromCenter = knob.position;
-    if (forceReplay) {
+    if (forceReplay || replayLostGlide) {
         // 3.8.5：画面已经落到终点，补播时把起点摆回另一端，
+        // 3.9.2：动画被 reload 弄丢需补播时同理，从对端重新滑入。
         // 各主题的端点规则与上面的 endX 计算保持一致。
         CGFloat oppX;
         if (theme == LKSThemeOrbit) {
@@ -1973,7 +1992,7 @@ static void LKSDrawSwitch(UISwitch *sw) {
         }
         fromCenter = CGPointMake(oppX, h / 2.0);
     }
-    BOOL willMorph = (animateShift && haveTexture);
+    BOOL willMorph = ((animateShift || replayLostGlide) && haveTexture);
 
     knob.bounds = CGRectMake(0, 0, side, side);
     knob.contentsScale = scale;
@@ -2040,7 +2059,16 @@ static void LKSDrawSwitch(UISwitch *sw) {
 
     // 3.8.2：全部主题（含碗中星野、晴雨凝珠、日蚀）统一走方案 C「果冻拉伸」：
     // 0.95s 慢滑 + 滑行途中横向拉长/压扁再回弹。显式动画不受 disableActions 影响。
-    if (willMorph && !CGPointEqualToPoint(fromCenter, knob.position)) {
+    // 3.9.2：若这一颗上 lks.shift 动画还在播（liveShift），且本轮不是
+    // 用户新点击（animateShift=NO），说明这是 App reload / 二次 setOn 的
+    // 被动重绘 —— 绝不能走下面的 else 去摘它，否则刚起播的慢滑当场消失
+    // （打开没动画的直接原因）。此时保留动画，让它自然播完 0.95s。
+    // 只有用户真正又点了一次（animateShift=YES）才重新起播；看门狗仍负责
+    // 实例被搬到「不同值」的行时的联动摘除。
+    if (liveShift && !animateShift) {
+        // 动画正在播的被动重绘：模型层已设为终态，动画继续，什么都不做。
+        (void)0;
+    } else if (willMorph && !CGPointEqualToPoint(fromCenter, knob.position)) {
         CFTimeInterval glide = (theme == LKSThemeEclipse)
                                    ? kLKSEclipseDuration : kLKSGlideDuration;
         // 3.8.6：记下这次动画属于哪一行 —— 这个实例若在动画途中被 reload
