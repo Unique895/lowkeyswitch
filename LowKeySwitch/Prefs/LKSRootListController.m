@@ -33,13 +33,18 @@ static UIColor *LKSOpaquePageBackground(void) {
 @property (nonatomic, strong) UITableView *table;
 @property (nonatomic, assign) BOOL masterOn;
 @property (nonatomic, assign) NSInteger theme;
+@property (nonatomic, assign) BOOL diagnosticOn;
 @end
+
+// 3.9.3：诊断报告日志文件（设置页负责打开时清空、关闭时删除）。
+static NSString * const kLKSDiagLogGlobal = @"/var/mobile/Library/Logs/LowKeySwitch-diag.log";
 
 @implementation LKSRootListController
 
 - (void)loadState {
     LKSPrefsMigrateIfNeeded();
     _masterOn = LKSPrefsEnabled();
+    _diagnosticOn = LKSPrefsDiagnostic();
     NSInteger theme = LKSPrefsTheme();
     // 主题被删掉时，原来存下的编号会失效 —— 回退到表里的第一个，不会崩。
     _theme = [LKSThemeRenderer isValidTheme:theme]
@@ -161,7 +166,8 @@ static UIColor *LKSOpaquePageBackground(void) {
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    return section == 1 ? (NSInteger)[LKSThemeRenderer themeCount] : 1;
+    // 3.9.3：第一段两行 —— 全局开关 + 诊断报告。
+    return section == 1 ? (NSInteger)[LKSThemeRenderer themeCount] : 2;
 }
 
 // 2.7.1：分组标题整块删除 —— 那四个字在说一件用户已经知道的事，
@@ -208,7 +214,7 @@ static UIColor *LKSOpaquePageBackground(void) {
     // 复用时可能带着上一行的图（外部改过就清掉），这里保险归零。
     cell.imageView.image = nil;
 
-    if (indexPath.section == 0) {
+    if (indexPath.section == 0 && indexPath.row == 0) {
         cell.textLabel.text = @"全局开关";
         cell.textLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightSemibold];
         cell.textLabel.textColor = [UIColor labelColor];
@@ -225,6 +231,24 @@ static UIColor *LKSOpaquePageBackground(void) {
         toggle.on = _masterOn;
         [toggle removeTarget:self action:NULL forControlEvents:UIControlEventAllEvents];
         [toggle addTarget:self action:@selector(masterChanged:) forControlEvents:UIControlEventValueChanged];
+    } else if (indexPath.section == 0 && indexPath.row == 1) {
+        // 3.9.3：诊断报告开关。打开→开始记录动画时序；关闭→删除报告。
+        cell.textLabel.text = @"诊断报告";
+        cell.textLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightRegular];
+        cell.textLabel.textColor = [UIColor labelColor];
+        cell.selectionStyle = UITableViewCellSelectionStyleNone;
+
+        UISwitch *toggle = (UISwitch *)cell.accessoryView;
+        if (![toggle isKindOfClass:[UISwitch class]]) {
+            toggle = [self lks_makeSwitch];
+            cell.accessoryView = toggle;
+        }
+        toggle.tag = 0x4C4B54;
+        // 不给 preview 标识：这一颗按全局主题渲染即可。
+        toggle.accessibilityIdentifier = nil;
+        toggle.on = _diagnosticOn;
+        [toggle removeTarget:self action:NULL forControlEvents:UIControlEventAllEvents];
+        [toggle addTarget:self action:@selector(diagnosticChanged:) forControlEvents:UIControlEventValueChanged];
     } else {
         // 行号只表示「表里第几个」，主题编号从注册表取 —— 中间删掉一个主题，
         // 后面的行会自动往前补，不会错位。
@@ -291,6 +315,29 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
 - (void)masterChanged:(UISwitch *)toggle {
     _masterOn = toggle.on;
     LKSPrefsSetEnabled(_masterOn);
+    LKSPrefsPublishState(_masterOn, _theme);
+}
+
+// 3.9.3：诊断报告开关。
+//   打开 → 清空旧报告、写偏好、发广播（各进程据此开始记录动画时序）；
+//   关闭 → 写偏好、发广播（各进程据此停止并记录下降沿删日志），
+//          设置页自己再删一次全局日志，确保「关闭即删除报告」。
+- (void)diagnosticChanged:(UISwitch *)toggle {
+    _diagnosticOn = toggle.on;
+    LKSPrefsSetDiagnostic(_diagnosticOn);
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (_diagnosticOn) {
+        // 每次打开都是一份全新报告：清掉上一次的内容。
+        [fm createFileAtPath:kLKSDiagLogGlobal contents:[NSData data] attributes:nil];
+    } else {
+        // 关闭即删除报告。
+        if ([fm fileExistsAtPath:kLKSDiagLogGlobal]) {
+            [fm removeItemAtPath:kLKSDiagLogGlobal error:NULL];
+        }
+    }
+    // publish 会把诊断位塞进 notify state + post 广播，沙盒里的时钟 App
+    // 靠这条通道同步开关诊断日志（它读不到设置页进程的偏好）。
     LKSPrefsPublishState(_masterOn, _theme);
 }
 

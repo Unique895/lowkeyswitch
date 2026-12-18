@@ -89,6 +89,8 @@ NSString *LKSPrefsStateName(void) {
 
 static NSString * const kLKSPrefsEnabledKey = @"enabled";
 static NSString * const kLKSPrefsThemeKey   = @"theme";
+// 3.9.3：诊断报告开关。打开后各进程把开关动画时序写进独立日志。
+static NSString * const kLKSPrefsDiagKey    = @"diag";
 
 #pragma mark - 整份偏好快照（锁 + 缓存字典）
 
@@ -112,10 +114,12 @@ NSDictionary *LKSPrefsCopySnapshot(void) {
     if (enabledValue) snapshot[@"enabled"] = enabledValue;
     id themeValue = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("theme"), appID));
     if (themeValue) snapshot[@"theme"] = themeValue;
+    id diagValue = CFBridgingRelease(CFPreferencesCopyAppValue(CFSTR("diag"), appID));
+    if (diagValue) snapshot[@"diag"] = diagValue;
 
     // 次选：一次读回整份 domain（个别版本 CopyAppValue 拿不到时的兜底）。
     if (snapshot.count == 0) {
-        NSArray *keys = @[ @"enabled", @"theme" ];
+        NSArray *keys = @[ @"enabled", @"theme", @"diag" ];
         CFDictionaryRef dict = CFPreferencesCopyMultiple(
             (__bridge CFArrayRef)keys, appID,
             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
@@ -170,6 +174,12 @@ NSInteger LKSPrefsTheme(void) {
     return [value isKindOfClass:NSNumber.class] ? [value integerValue] : -1;
 }
 
+BOOL LKSPrefsDiagnostic(void) {
+    id value = LKSReadPreference(kLKSPrefsDiagKey);
+    // 默认关闭 —— 诊断日志默认不写盘。
+    return [value isKindOfClass:NSNumber.class] ? [value boolValue] : NO;
+}
+
 #pragma mark - 写（CFPreferences SetAppValue + AppSynchronize）
 
 static void LKSWritePreference(NSString *key, id value) {
@@ -186,6 +196,10 @@ void LKSPrefsSetEnabled(BOOL enabled) {
 
 void LKSPrefsSetTheme(NSInteger theme) {
     LKSWritePreference(kLKSPrefsThemeKey, @(theme));
+}
+
+void LKSPrefsSetDiagnostic(BOOL on) {
+    LKSWritePreference(kLKSPrefsDiagKey, @(on));
 }
 
 #pragma mark - 状态广播（1.9.4：notify 状态整数 + Darwin 通知）
@@ -211,15 +225,18 @@ void LKSPrefsPublishState(BOOL enabled, NSInteger theme) {
     // 低字节放 theme+1，所以最多支持 255 个主题 —— 主题清单改成注册表之后
     // 不再有 16 个的上限，这里跟着放开。
     NSInteger clamped = (theme >= 0 && theme < 255) ? theme : 0;
+    // 3.9.3：bit16 携带诊断报告开关。沙盒 App 读不到偏好，只能靠这条
+    // notify state 通道拿到诊断位，才能在时钟页里同步开始记录。
     uint64_t state = ((uint64_t)(enabled ? 1 : 2) << 8) |
-                     ((uint64_t)(clamped + 1) & 0xffu);
+                     ((uint64_t)(clamped + 1) & 0xffu) |
+                     ((uint64_t)(LKSPrefsDiagnostic() ? 1 : 0) << 16);
     if (token >= 0) notify_set_state(token, state);
     // 已经开着的进程靠这条通知立刻失效缓存并重绘。
     notify_post(LKSPrefsNotifyName().UTF8String);
     LKSPrefsInvalidateCache();
 }
 
-BOOL LKSPrefsCopyPublishedState(BOOL *enabled, NSInteger *theme) {
+BOOL LKSPrefsCopyPublishedState(BOOL *enabled, NSInteger *theme, BOOL *diag) {
     int token = LKSStateToken();
     if (token < 0) return NO;
     uint64_t state = 0;
@@ -230,6 +247,8 @@ BOOL LKSPrefsCopyPublishedState(BOOL *enabled, NSInteger *theme) {
     if ((flag != 1 && flag != 2) || index < 1) return NO;   // index 最大 255
     if (enabled) *enabled = (flag == 1);
     if (theme) *theme = (NSInteger)index - 1;
+    // 3.9.3：bit16 = 诊断报告开关（旧版本发布的 state 该位为 0）。
+    if (diag) *diag = ((state >> 16) & 0x1u) != 0;
     return YES;
 }
 
