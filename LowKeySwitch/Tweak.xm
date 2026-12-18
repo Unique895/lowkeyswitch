@@ -336,7 +336,7 @@ static const char *LKSArchName(void) {
 /// 版本号直接编进日志：以后拿到一份日志就能确定装的是哪一版，
 /// 不用再靠「有没有某条日志」去反推（2.6.2 起）。
 static const char *LKSVersionName(void) {
-    return "3.9.6";
+    return "3.9.7";
 }
 
 #pragma mark - 防逆向（2.6.0）
@@ -545,7 +545,7 @@ static void LKSEnsurePrefs(void) {
     // 诊断刚开启写一条头，标明版本与架构，确认日志来自哪台设备/切片。
     if (newDiag && !sDiagLoggedHeader) {
         sDiagLoggedHeader = YES;
-        LKSDiag("=== diag on v3.9.6 arch=%s ===", LKSArchName());
+        LKSDiag("=== diag on v3.9.7 arch=%s ===", LKSArchName());
     }
 
     gLKSEnabled = enabled;
@@ -920,14 +920,25 @@ static const CFTimeInterval kLKSValueMismatchGrace = 0.18;
 /// 所以判定一律改用本函数，不再让会漂移的行签名决定动画的生死。
 static BOOL LKSAnimOwnerFaithful(UISwitch *sw) {
     if (!gLKSAnimActive || gLKSAnimOwner != sw) return NO;
-    if (sw.isOn == gLKSAnimToOn) {
-        // 值一致（或抖动已自己翻回来）——立即撤销失配计时，动画继续。
-        gLKSValueMismatchAt = 0;
+    // 3.9.7：把「离屏」也纳入同一个宽限期。
+    //
+    // 3.9.6 只给「值失配」加了宽限期，但真机日志（v3.9.6, 461 行）证明
+    // 打开时仍跳变：起播 ~227ms 后必有一次 `BRANCH START force=1` 二次补播。
+    // 根因是 reload 把 owner 短暂 reparent 出 window，那几十毫秒 window==nil，
+    // 而看门狗对 !window 是**无条件** strip（不走本宽限期），于是动画被摘、
+    // gLKSAnimOwner 清空、LKSRehandoffGlide 立刻发起 force 补播 —— 从对端
+    // 重滑一次，画面就是「滑一段→跳回起点→重滑」。唯一正常的第 4 行没有
+    // SETONA 抖动、也没触发离屏，所以一次播完。
+    //
+    // 现在「值不符」和「短暂离屏」两种情况共用一条宽限期：它们都是 reload
+    // 的瞬态中间态，几十毫秒内会自己恢复；真被搬到相反值的行 / 真正被移除
+    // 才会持续不符或持续离屏，超过宽限期才判定为失忠实、才允许 strip/补播。
+    BOOL valueBad = (sw.isOn != gLKSAnimToOn);
+    BOOL offScreen = (sw.window == nil);
+    if (!valueBad && !offScreen) {
+        gLKSValueMismatchAt = 0;   // 已恢复（值对且重新上屏）——撤销失配计时
         return YES;
     }
-    // 值此刻与目标相反：可能只是 reload 的瞬时抖动，也可能是真被搬到
-    // 「显示相反值」的邻行。抖动会在几十毫秒内自己翻回目标值，真联动则
-    // 会持续不符。用宽限期把两者分开：宽限期内一律当作仍忠实，绝不摘动画。
     CFTimeInterval now = CACurrentMediaTime();
     if (gLKSValueMismatchAt == 0) gLKSValueMismatchAt = now;
     return (now - gLKSValueMismatchAt) < kLKSValueMismatchGrace;
@@ -1006,17 +1017,17 @@ static void LKSGlideWatchTick(void) {
         return;
     }
     UISwitch *owner = gLKSAnimOwner;
-    // 3.9.5：owner 离屏了才一定要收工。但只要它还在窗口上，判据只看「值」——
-    // isOn 仍等于目标值就是被点那一行（哪怕被 reload reparent、行签名全变了），
-    // 绝不摘它的动画；只有值被别行数据覆盖成相反值才算真被搬走。
-    if (owner && !owner.window) {
-        LKSStripShiftAnimations(owner);
-        gLKSAnimOwner = nil;
-    } else if (owner && !LKSAnimOwnerFaithful(owner)) {
+    // 3.9.7：唯一判据就是 LKSAnimOwnerFaithful —— 它已把「值失配」和「短暂
+    // 离屏」都纳入宽限期。旧代码对 !window 无条件 strip，reload 的一次
+    // reparent（几十毫秒 window==nil）就足以摘掉刚起的动画并触发 force 二次
+    // 补播，正是 v3.9.6 日志里 227ms 后那条 BRANCH START force=1。现在 transient
+    // 离屏/抖动宽限期内一律当作仍忠实，绝不 strip；只有持续失配/离屏超
+    // 180ms 才认定真被搬走。
+    if (owner && !LKSAnimOwnerFaithful(owner)) {
         LKSStripShiftAnimations(owner);
         gLKSAnimOwner = nil;
     }
-    if (gLKSAnimOwner) return;   // 值仍正确、正常播放中
+    if (gLKSAnimOwner) return;   // 仍忠实（含 reload 瞬态）、正常播放中
     LKSRehandoffGlide();
 }
 
@@ -1040,12 +1051,12 @@ static void LKSReplayPendingGesture(void) {
     // 让本次补播拿到干净的播放环境。旧的 `if (gLKSAnimActive) return;`
     // 会让连续点两个开关时，后一个的补播被前一个的看门狗整个吞掉。
     if (gLKSAnimActive) {
-        // 3.9.5：改用值判据。行签名在 reload reparent 后会失配，旧代码据此
-        // 停掉仍在正确行播放的动画、再去别处补播，反而把刚起的动画弄丢。
-        if (gLKSAnimOwner && gLKSAnimOwner.window &&
-            gLKSAnimToOn == gLKSGestureToOn &&
+        // 3.9.7：判据统一到 LKSAnimOwnerFaithful（已含离屏宽限期）。旧的
+        // `gLKSAnimOwner.window` 硬检查会在 reload reparent 的瞬态离屏时失败，
+        // 于是 StopGlideWatch 后走到下面的 force 补播 —— 二次重滑的元凶之一。
+        if (gLKSAnimOwner && gLKSAnimToOn == gLKSGestureToOn &&
             LKSAnimOwnerFaithful(gLKSAnimOwner)) {
-            gLKSGestureDone = YES;   // 动画已在正确行（值仍正确）播放
+            gLKSGestureDone = YES;   // 动画已在正确行播放（含 reload 瞬态）
             return;
         }
         LKSStopGlideWatch();
@@ -1079,8 +1090,9 @@ static void LKSAnimRowSweep(void) {
     LKSReplayPendingGesture();
     if (!gLKSAnimActive || !gLKSAnimRowSig) return;
     UISwitch *owner = gLKSAnimOwner;
-    // 3.9.5：与看门狗同判据 —— 只认值，不认会漂移的行签名。
-    if (owner && (!owner.window || !LKSAnimOwnerFaithful(owner))) {
+    // 3.9.7：与看门狗同一判据（含离屏宽限期）。旧的 !window 无条件分支会
+    // 在 reload reparent 的瞬间摘动画、诱发 force 二次补播。
+    if (owner && !LKSAnimOwnerFaithful(owner)) {
         LKSStripShiftAnimations(owner);
         gLKSAnimOwner = nil;
     }
@@ -1097,6 +1109,9 @@ static void LKSStartGlideWatch(UISwitch *sw, NSArray *rowSig,
     gLKSAnimToOn = toOn;
     gLKSAnimStart = CACurrentMediaTime();
     gLKSAnimDuration = dur;
+    // 3.9.7：每次起播都从干净的失配计时开始。否则上一笔动画残留的
+    // gLKSValueMismatchAt 会让这笔一上来就过期、立刻被 strip/补播。
+    gLKSValueMismatchAt = 0;
     if (gLKSGlideTimer) {
         dispatch_source_cancel(gLKSGlideTimer);
         gLKSGlideTimer = NULL;
