@@ -336,7 +336,7 @@ static const char *LKSArchName(void) {
 /// 版本号直接编进日志：以后拿到一份日志就能确定装的是哪一版，
 /// 不用再靠「有没有某条日志」去反推（2.6.2 起）。
 static const char *LKSVersionName(void) {
-    return "3.9.4";
+    return "3.9.5";
 }
 
 #pragma mark - 防逆向（2.6.0）
@@ -545,7 +545,7 @@ static void LKSEnsurePrefs(void) {
     // 诊断刚开启写一条头，标明版本与架构，确认日志来自哪台设备/切片。
     if (newDiag && !sDiagLoggedHeader) {
         sDiagLoggedHeader = YES;
-        LKSDiag("=== diag on v3.9.4 arch=%s ===", LKSArchName());
+        LKSDiag("=== diag on v3.9.5 arch=%s ===", LKSArchName());
     }
 
     gLKSEnabled = enabled;
@@ -900,6 +900,22 @@ static CFTimeInterval gLKSAnimDuration = 0;
 static BOOL gLKSAnimActive = NO;
 static dispatch_source_t gLKSGlideTimer = NULL;
 
+/// 3.9.5：动画 owner 是否仍「忠实承载被点的状态」。
+///
+/// 3.8.x~3.9.4 用「行签名」(host cell 指针 + 屏幕 Y)判断 owner 有没有被 reload
+/// 搬到别的行。但时钟 App 一点开关就整表 reload，UISwitch 实例会被 reparent 到
+/// 另一个 cell，host cell 和屏幕 Y 同时变 —— 签名必然失配，被当成「实例搬走了」，
+/// 刚起播的慢滑当场被摘 → 这就是「打开没动画」。
+///
+/// 稳定的锚点其实只有一个：owner 此刻的 isOn 是否还等于用户点击的目标值。
+///   · isOn == gLKSAnimToOn → 它仍显示被点的状态，动画该留在它身上播完；
+///   · isOn != gLKSAnimToOn → 它被另一行的数据覆盖成相反值，才是真的「被搬走」，
+///     这时必须摘动画，否则动画会跟着它跑到邻行 = 邻行联动。
+/// 所以判定一律改用本函数，不再让会漂移的行签名决定动画的生死。
+static BOOL LKSAnimOwnerFaithful(UISwitch *sw) {
+    return gLKSAnimActive && (gLKSAnimOwner == sw) && (sw.isOn == gLKSAnimToOn);
+}
+
 static void LKSStopGlideWatch(void) {
     gLKSAnimActive = NO;
     gLKSAnimOwner = nil;
@@ -972,12 +988,17 @@ static void LKSGlideWatchTick(void) {
         return;
     }
     UISwitch *owner = gLKSAnimOwner;
-    if (owner && (!owner.window || !LKSRowSignatureMatches(gLKSAnimRowSig, owner))) {
-        // 实例被 reload 搬到别行了：它身上的动画必须就地抹掉（模型值已是终态）。
+    // 3.9.5：owner 离屏了才一定要收工。但只要它还在窗口上，判据只看「值」——
+    // isOn 仍等于目标值就是被点那一行（哪怕被 reload reparent、行签名全变了），
+    // 绝不摘它的动画；只有值被别行数据覆盖成相反值才算真被搬走。
+    if (owner && !owner.window) {
+        LKSStripShiftAnimations(owner);
+        gLKSAnimOwner = nil;
+    } else if (owner && !LKSAnimOwnerFaithful(owner)) {
         LKSStripShiftAnimations(owner);
         gLKSAnimOwner = nil;
     }
-    if (gLKSAnimOwner) return;   // 还在被点的那一行，正常播放中
+    if (gLKSAnimOwner) return;   // 值仍正确、正常播放中
     LKSRehandoffGlide();
 }
 
@@ -1001,10 +1022,12 @@ static void LKSReplayPendingGesture(void) {
     // 让本次补播拿到干净的播放环境。旧的 `if (gLKSAnimActive) return;`
     // 会让连续点两个开关时，后一个的补播被前一个的看门狗整个吞掉。
     if (gLKSAnimActive) {
+        // 3.9.5：改用值判据。行签名在 reload reparent 后会失配，旧代码据此
+        // 停掉仍在正确行播放的动画、再去别处补播，反而把刚起的动画弄丢。
         if (gLKSAnimOwner && gLKSAnimOwner.window &&
             gLKSAnimToOn == gLKSGestureToOn &&
-            LKSRowSignatureMatches(gLKSAnimRowSig, gLKSAnimOwner)) {
-            gLKSGestureDone = YES;   // 动画已在正确行播放
+            LKSAnimOwnerFaithful(gLKSAnimOwner)) {
+            gLKSGestureDone = YES;   // 动画已在正确行（值仍正确）播放
             return;
         }
         LKSStopGlideWatch();
@@ -1038,7 +1061,8 @@ static void LKSAnimRowSweep(void) {
     LKSReplayPendingGesture();
     if (!gLKSAnimActive || !gLKSAnimRowSig) return;
     UISwitch *owner = gLKSAnimOwner;
-    if (owner && (!owner.window || !LKSRowSignatureMatches(gLKSAnimRowSig, owner))) {
+    // 3.9.5：与看门狗同判据 —— 只认值，不认会漂移的行签名。
+    if (owner && (!owner.window || !LKSAnimOwnerFaithful(owner))) {
         LKSStripShiftAnimations(owner);
         gLKSAnimOwner = nil;
     }
@@ -1078,7 +1102,9 @@ static void LKSStartGlideWatch(UISwitch *sw, NSArray *rowSig,
 /// 用户看到的就是「连动，但是一闪」。
 static void LKSMovedOwnerCheck(UISwitch *sw) {
     if (gLKSAnimOwner != sw || !gLKSAnimRowSig) return;
-    if (sw.window && LKSRowSignatureMatches(gLKSAnimRowSig, sw)) return;
+    // 3.9.5：值仍正确就是被点那一行，哪怕刚被 reparent、行签名全变了 —— 绝不摘。
+    // 3.8.8 用行签名在这里同步摘动画，reload 一 reparent 就误伤，是邻行一帧闪烁的元凶。
+    if (LKSAnimOwnerFaithful(sw)) return;
     LKSStripShiftAnimations(sw);
     gLKSAnimOwner = nil;
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1828,8 +1854,11 @@ static void LKSDrawSwitch(UISwitch *sw) {
             // 3.8.6：但这个实例身上若还挂着「上一行」正在播的滑动动画
             // （刚被 reload 搬过来），必须立刻摘掉，否则动画会跟着实例
             // 在新行上继续跑 —— 就是「点一个、旁边那个也在滑」。
+            // 3.9.5：统一用值判据。owner 值仍正确时不摘（哪怕签名因 reparent 失配），
+            // 否则 reload 的每一帧短路都会把刚起的动画抹掉 = 打开没动画。
             NSArray *animRow = objc_getAssociatedObject(sw, &kLKSAnimRowKey);
-            if (animRow && !LKSRowSignatureMatches(animRow, sw)) {
+            if (animRow && !LKSAnimOwnerFaithful(sw) &&
+                !LKSRowSignatureMatches(animRow, sw)) {
                 LKSStripShiftAnimations(sw);
             }
             return;
@@ -2031,9 +2060,9 @@ static void LKSDrawSwitch(UISwitch *sw) {
     //     → 动画被 reload / overlay 重建弄丢了，当场从对端补播一次。
     NSArray *knobKeys = knob.animationKeys;
     BOOL liveShift = [knobKeys containsObject:@"lks.shift"];
-    BOOL settledByGesture = (gLKSAnimActive && gLKSAnimOwner == sw &&
-                             gLKSAnimToOn == on && gLKSAnimRowSig &&
-                             LKSRowSignatureMatches(gLKSAnimRowSig, sw));
+    // 3.9.5：统一用值判据。旧的 LKSRowSignatureMatches 在 reload reparent 后
+    // 必失配 → settledByGesture=NO → 动画被丢后也不补播 = 打开没动画。
+    BOOL settledByGesture = LKSAnimOwnerFaithful(sw);
     BOOL replayLostGlide = (settledByGesture && !liveShift);
 
     // 记下这一帧之前 day 的可见度：星轨漫游用它判断「是不是真的从关到开」，
