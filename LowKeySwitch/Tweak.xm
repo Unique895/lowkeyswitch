@@ -622,10 +622,23 @@ static NSString *LKSRowKeyOf(UISwitch *sw) {
     return nil;
 }
 
+/// 3.8.3：令牌的身份键 —— 优先行号，取不到就退化成实例地址。
+///
+/// 2.6.2 曾经「行号拿不到就不发牌」，本意是防串行；但真机上时钟这类
+/// SwiftUI 列表的开关根本算不出 UITableView/UICollectionView 的行号，
+/// 于是令牌永远是空的，animateShift 恒为 NO，所有主题的滑动动画全被
+/// 静默关掉 —— 用户看到的「打开关闭还是那么快」就是这个。
+/// 令牌本来就只发给「被点的那一个实例」，用实例地址做键同样能防其他
+/// 开关误认（不同实例地址不同），实例被 cell 复用搬走它仍是刚被点的那颗。
+static NSString *LKSTouchKeyOf(UISwitch *sw) {
+    NSString *rowKey = LKSRowKeyOf(sw);
+    if (rowKey) return rowKey;
+    return [NSString stringWithFormat:@"sw%p", (__bridge void *)sw];
+}
+
 /// 记录一次真实触摸。beginTracking 写「取反」，endTracking 用最终值覆盖。
 static void LKSSetTouchToken(UISwitch *sw, BOOL want) {
-    // 行号拿不到就不发牌：没有牌，绘制时就绝不会播过渡动画。
-    NSString *key = LKSRowKeyOf(sw);
+    NSString *key = LKSTouchKeyOf(sw);
     if (!key) {
         gLKSHotToken = nil;
         return;
@@ -641,9 +654,32 @@ static BOOL LKSHasTouchToken(UISwitch *sw) {
         gLKSHotToken = nil;   // 过期就地清掉，不给后面任何一次重绘捡去用
         return NO;
     }
-    NSString *key = LKSRowKeyOf(sw);
+    NSString *key = LKSTouchKeyOf(sw);
     if (!key) return NO;
     return [(NSString *)token[1] isEqualToString:key];
+}
+
+/// 3.8.3：不依赖 beginTracking、也不依赖行号的用户交互兜底。
+///
+/// 有些系统/宿主（如时钟的 SwiftUI 列表）里 UISwitch 的点击根本不会
+/// 经过 beginTrackingWithTouch:，或者上面说的行号拿不到 —— 令牌就一直
+/// 是空。UIControlEventValueChanged 只会在真实点击（或显式 sendActions）
+/// 时发出，而且直接打在「被点的这个实例」上，不用算行号。这里在实例上
+/// 记一个时间戳，绘制时只要还在有效期内就视为用户触发；程序式 setOn:
+/// （reload、cell 复用、代码改值）不会发 valueChanged，依然直接落位。
+static const CFTimeInterval kLKSUserEventTTL = 0.35;
+static char kLKSUserEventKey;
+
+static void LKSMarkUserValueChanged(UISwitch *sw) {
+    objc_setAssociatedObject(sw, &kLKSUserEventKey, @(CACurrentMediaTime()),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
+static BOOL LKSHasRecentUserValueChanged(UISwitch *sw) {
+    NSNumber *tick = objc_getAssociatedObject(sw, &kLKSUserEventKey);
+    if (!tick) return NO;
+    CFTimeInterval dt = CACurrentMediaTime() - tick.doubleValue;
+    return (dt >= 0.0 && dt < kLKSUserEventTTL);
 }
 
 /// 昼夜琉璃的点击反馈：球被按下去的一瞬间横向撑开、纵向压扁，
@@ -1369,7 +1405,8 @@ static void LKSDrawSwitch(UISwitch *sw) {
     }
     // 只有真的要画了才去算行号：LKSRowKeyOf 要遍历父视图并格式化字符串，
     // 放进每帧都走的热路径纯属浪费（它现在只服务于日志）。
-    BOOL userTouched = LKSHasTouchToken(sw);
+    // 3.8.3：令牌（beginTracking）或 valueChanged 时间戳，二者任一有效即可。
+    BOOL userTouched = LKSHasTouchToken(sw) || LKSHasRecentUserValueChanged(sw);
 
     UIImage *offTrack = [LKSThemeRenderer trackImageForTheme:theme on:NO  rtl:rtl];
     UIImage *onTrack  = [LKSThemeRenderer trackImageForTheme:theme on:YES rtl:rtl];
@@ -1842,18 +1879,35 @@ static void LKSScheduleSwitch(UISwitch *sw) {
     inDraw = NO;
 }
 
+/// 3.8.3：setOn: 期间不立刻画，等同一轮里的 valueChanged 先把用户交互
+/// 时间戳落下再画。否则顺序一旦是「setOn: → 立刻同步落位 → 才发
+/// valueChanged」，时间戳永远晚一步，指纹已一致、动画也播不出来。
+/// 程序式 setOn:（reload / 复用 / 代码改值）不发 valueChanged，下一帧
+/// 照常直接落位，行为与原来一致；layoutSubviews 仍会同步修正尺寸。
+static void LKSScheduleSwitchAfterUserEvent(UISwitch *sw) {
+    if (!NSThread.isMainThread) return;
+    if (!sw.window) return;
+    static char kPendingKey;
+    if (objc_getAssociatedObject(sw, &kPendingKey)) return;
+    objc_setAssociatedObject(sw, &kPendingKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    __weak UISwitch *weakSw = sw;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UISwitch *s = weakSw;
+        if (!s) return;
+        objc_setAssociatedObject(s, &kPendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        LKSScheduleSwitch(s);
+    });
+}
+
 #pragma mark - valueChanged target（用户在开关上点一下也会触发重绘）
 
 static void LKSActionValueChanged(UISwitch *sw, __unused SEL selector, __unused id sender) {
     if (!NSThread.isMainThread || !sw.window) return;
-    // 这里不再「补」令牌。2.4.8 曾用 isHighlighted 兜底，但 reload 时
-    // 复用中的 cell 可能还留着 highlighted，补出来的令牌 want 恰好等于
-    // 当前值，于是照样放行动画 —— 兜底本身就是一条漏路。
-    // UISwitch 的点击必然经过 UIControl 的 beginTracking，令牌不会缺。
-    // 宁可某些极端情况少一次动画，也不要再串到别人身上。
-    //
+    // 3.8.3：这是真实用户交互最可靠的信号 —— 不依赖 beginTracking，也不
+    // 依赖能算出 cell 行号。先落下时间戳，后面绘制就能拿到动画许可。
+    LKSMarkUserValueChanged(sw);
     // 昼夜琉璃：给玻璃球一次压扁 + 变透的点击反馈。
-    if (LKSHasTouchToken(sw)) LKSPlayPressPulse(sw);
+    if (LKSHasTouchToken(sw) || LKSHasRecentUserValueChanged(sw)) LKSPlayPressPulse(sw);
     LKSScheduleSwitch(sw);
 }
 
@@ -1954,7 +2008,8 @@ static void LKSSetOn(UISwitch *sw, SEL selector, BOOL on) {
     }
     // 2.6.7：无论这次 setOn: 有没有改变值，都再对一次指纹。
     // 值没变但 cell 被复用到另一行时，几何变了，照样要重画。
-    LKSScheduleSwitch(sw);
+    // 3.8.3：延到下一轮再画，等 valueChanged 的用户时间戳先落下。
+    LKSScheduleSwitchAfterUserEvent(sw);
 }
 
 static void LKSSetOnAnimated(UISwitch *sw, SEL selector, BOOL on, BOOL animated) {
@@ -1978,7 +2033,8 @@ static void LKSSetOnAnimated(UISwitch *sw, SEL selector, BOOL on, BOOL animated)
     }
     (void)animated;
     if (gOrigSetOnAnimated) gOrigSetOnAnimated(sw, selector, on, NO);
-    LKSScheduleSwitch(sw);
+    // 3.8.3：同上，等 valueChanged 先给这一实例打上用户交互时间戳。
+    LKSScheduleSwitchAfterUserEvent(sw);
 }
 
 /// 2.6.7 血泪教训：私有通道 -[UISwitch setOn:animated:notifyingVisualElement:]
