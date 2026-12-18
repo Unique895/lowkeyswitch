@@ -1841,7 +1841,24 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
     // 这里在动画期间每 16ms 把浮层贴回开关当前所在位置；开关离屏、被释放或
     // 超时就提前收工。
     __weak CALayer *weakGhost = ghost;
-    __weak UISwitch *weakSw = sw;
+    // 只认「被点那一行在滚动内容里的位置」，绝不认 UISwitch 实例自身。
+    // 上一版每 16ms 去读 sw 当前的屏幕坐标，结果宿主一点开关就整表 reload、
+    // 把 UISwitch 实例在行间成对对调（正是 4.0.0 浮层方案要脱离的联动根源），
+    // 浮层就被跟着搬到邻行上去了 —— 点一个、另一个跟着动，联动又回来了。
+    // 现在改为跟随包裹它的 UIScrollView 的 contentOffset 变化：列表滚动时
+    // 浮层随内容一起走，实例被 reload 搬走、复用都影响不到它。
+    UIScrollView *scroll = nil;
+    UIView *ancestor = sw.superview;
+    while (ancestor) {
+        if ([ancestor isKindOfClass:[UIScrollView class]]) {
+            scroll = (UIScrollView *)ancestor;
+            break;
+        }
+        ancestor = ancestor.superview;
+    }
+    __weak UIScrollView *weakScroll = scroll;
+    CGPoint startOffset = scroll ? scroll.contentOffset : CGPointZero;
+    CGRect startFrame = ghost.frame;
     CFTimeInterval ghostStart = CACurrentMediaTime();
     CFTimeInterval ghostLife = glide + 0.08;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
@@ -1857,15 +1874,25 @@ static void LKSPlayFloatingGlide(UISwitch *sw, BOOL toOn) {
                               (uint64_t)(16 * NSEC_PER_MSEC), 2 * NSEC_PER_MSEC);
     dispatch_source_set_event_handler(follow, ^{
         CALayer *g = weakGhost;
-        UISwitch *s = weakSw;
-        if (!g || !g.superlayer || !s || !s.window ||
-            CACurrentMediaTime() - ghostStart > ghostLife ||
-            (previewTheme != NSIntegerMin && LKSPreviewThemeFor(s) != previewTheme)) {
+        UIScrollView *sc = weakScroll;
+        if (!g || !g.superlayer ||
+            CACurrentMediaTime() - ghostStart > ghostLife) {
             if (g && g.superlayer) [g removeFromSuperlayer];
             dispatch_source_cancel(follow);
             return;
         }
-        CGRect want = [s convertRect:s.bounds toView:s.window];
+        // 所在页面已经弹走（滚动容器离屏）就不必再留浮层。
+        if (sc && !sc.window) {
+            if (g.superlayer) [g removeFromSuperlayer];
+            dispatch_source_cancel(follow);
+            return;
+        }
+        CGRect want = startFrame;
+        if (sc) {
+            CGPoint off = sc.contentOffset;
+            want.origin.x -= (off.x - startOffset.x);
+            want.origin.y -= (off.y - startOffset.y);
+        }
         if (!CGRectEqualToRect(g.frame, want)) {
             [CATransaction begin];
             [CATransaction setDisableActions:YES];
