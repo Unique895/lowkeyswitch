@@ -166,8 +166,8 @@ static NSString * const kLKSDiagLogGlobal = @"/var/mobile/Library/Logs/LowKeySwi
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 2; }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    // 3.9.3：第一段两行 —— 全局开关 + 诊断报告。
-    return section == 1 ? (NSInteger)[LKSThemeRenderer themeCount] : 2;
+    // 3.9.4：第一段三行 —— 全局开关 + 诊断报告 + 一键复制诊断报告。
+    return section == 1 ? (NSInteger)[LKSThemeRenderer themeCount] : 3;
 }
 
 // 2.7.1：分组标题整块删除 —— 那四个字在说一件用户已经知道的事，
@@ -211,8 +211,9 @@ static NSString * const kLKSDiagLogGlobal = @"/var/mobile/Library/Logs/LowKeySwi
         cell.selectedBackgroundView = [[UIView alloc] init];
         cell.selectedBackgroundView.backgroundColor = [UIColor clearColor];
     }
-    // 复用时可能带着上一行的图（外部改过就清掉），这里保险归零。
+    // 复用时可能带着上一行的图 / 右箭头（外部改过就清掉），这里保险归零。
     cell.imageView.image = nil;
+    cell.accessoryType = UITableViewCellAccessoryNone;
 
     if (indexPath.section == 0 && indexPath.row == 0) {
         cell.textLabel.text = @"全局开关";
@@ -249,6 +250,15 @@ static NSString * const kLKSDiagLogGlobal = @"/var/mobile/Library/Logs/LowKeySwi
         toggle.on = _diagnosticOn;
         [toggle removeTarget:self action:NULL forControlEvents:UIControlEventAllEvents];
         [toggle addTarget:self action:@selector(diagnosticChanged:) forControlEvents:UIControlEventValueChanged];
+    } else if (indexPath.section == 0 && indexPath.row == 2) {
+        // 3.9.4：一键复制诊断报告。可点击行，不用开关。
+        cell.textLabel.text = @"复制诊断报告";
+        cell.textLabel.font = [UIFont systemFontOfSize:17.0 weight:UIFontWeightRegular];
+        cell.textLabel.textColor = [UIColor systemBlueColor];
+        cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+        // 复用池里这一行可能带着上一行的开关，清掉 accessoryView。
+        cell.accessoryView = nil;
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     } else {
         // 行号只表示「表里第几个」，主题编号从注册表取 —— 中间删掉一个主题，
         // 后面的行会自动往前补，不会错位。
@@ -341,6 +351,80 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
     LKSPrefsPublishState(_masterOn, _theme);
 }
 
+#pragma mark - 3.9.4 一键复制诊断报告
+
+// 把一行按首尾空白裁掉；诊断行都带 [时间戳 prog] 前缀，去重时整行比对即可。
+// SpringBoard 的 harvest 会把沙盒日志重复并进全局文件，所以必须按行去重，
+// 否则同一帧会在报告里出现两三次，反而看不清时序。
+- (NSString *)lks_collectDiagnosticReport {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<NSString *> *paths = [NSMutableArray array];
+
+    // 主文件：非沙盒进程 + SpringBoard harvest 汇总后的全局报告。
+    [paths addObject:kLKSDiagLogGlobal];
+    // 少数进程能写这里，harvest 也会并一份到主文件，这里再读一遍兜底。
+    [paths addObject:@"/var/mobile/Documents/LowKeySwitch-diag.log"];
+
+    // 沙盒 App（时钟）写不进全局目录，日志留在各自容器的 Documents 里，
+    // 靠 SpringBoard 的 harvest 合并。复制时若 harvest 还没轮到（5 秒节流），
+    // 直接再扫一遍容器，保证刚复现的操作也在报告里。
+    NSString *containers = @"/var/mobile/Containers/Data/Application";
+    NSArray<NSString *> *uuids = [fm contentsOfDirectoryAtPath:containers error:NULL];
+    for (NSString *uuid in uuids ?: @[]) {
+        NSString *p = [[containers stringByAppendingPathComponent:uuid]
+                       stringByAppendingPathComponent:@"Documents/LowKeySwitch-diag.log"];
+        [paths addObject:p];
+    }
+
+    NSMutableArray<NSString *> *lines = [NSMutableArray array];
+    NSMutableSet<NSString *> *seen = [NSMutableSet set];
+    for (NSString *path in paths) {
+        NSData *data = [NSData dataWithContentsOfFile:path];
+        if (!data || data.length == 0) continue;
+        NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+        if (!text) continue;
+        [text enumerateLinesUsingBlock:^(NSString *line, BOOL *stop) {
+            NSString *clean = [line stringByTrimmingCharactersInSet:
+                               [NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (clean.length == 0 || [seen containsObject:clean]) return;
+            [seen addObject:clean];
+            [lines addObject:clean];
+        }];
+    }
+    if (lines.count == 0) return @"";
+
+    // 顶部加一行说明，方便你一眼看到版本、设备名和行数。
+    NSString *device = [[UIDevice currentDevice] name] ?: @"iPhone";
+    NSString *header = [NSString stringWithFormat:
+                        @"=== 低调开关 诊断报告 | %@ | %lu 行 ===",
+                        device, (unsigned long)lines.count];
+    NSMutableArray *out = [NSMutableArray arrayWithObject:header];
+    [out addObjectsFromArray:lines];
+    return [out componentsJoinedByString:@"\n"];
+}
+
+// 点「复制诊断报告」：收集 → 写入系统剪贴板 → 弹结果提示。
+- (void)copyDiagnosticReport {
+    NSString *report = [self lks_collectDiagnosticReport];
+    UIAlertController *alert;
+    if (report.length == 0) {
+        alert = [UIAlertController alertControllerWithTitle:@"报告还是空的"
+                        message:@"请先打开「诊断报告」开关，再去时钟 App 切换几下开关复现问题，回来点这里即可复制。"
+                        preferredStyle:UIAlertControllerStyleAlert];
+    } else {
+        [UIPasteboard generalPasteboard].string = report;
+        NSUInteger lines = [[report componentsSeparatedByString:@"\n"] count] - 1;
+        alert = [UIAlertController alertControllerWithTitle:@"已复制诊断报告"
+                        message:[NSString stringWithFormat:@"共 %lu 行已复制到剪贴板，直接粘贴发给我就行。",
+                                 (unsigned long)lines]
+                        preferredStyle:UIAlertControllerStyleAlert];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"好"
+                                             style:UIAlertActionStyleDefault
+                                           handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 // 切换主题：写 prefs → 通知 SpringBoard → 同步所有可见行的开关。
 // 开关是单选语义，打开一个就要把其它的关掉。
 - (void)applyThemeAtIndex:(NSInteger)row {
@@ -386,7 +470,9 @@ forRowAtIndexPath:(NSIndexPath *)indexPath {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (indexPath.section == 1) {
+    if (indexPath.section == 0 && indexPath.row == 2) {
+        [self copyDiagnosticReport];
+    } else if (indexPath.section == 1) {
         [self applyThemeAtIndex:indexPath.row];
     }
 }

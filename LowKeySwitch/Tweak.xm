@@ -336,7 +336,7 @@ static const char *LKSArchName(void) {
 /// 版本号直接编进日志：以后拿到一份日志就能确定装的是哪一版，
 /// 不用再靠「有没有某条日志」去反推（2.6.2 起）。
 static const char *LKSVersionName(void) {
-    return "3.9.3";
+    return "3.9.4";
 }
 
 #pragma mark - 防逆向（2.6.0）
@@ -545,7 +545,7 @@ static void LKSEnsurePrefs(void) {
     // 诊断刚开启写一条头，标明版本与架构，确认日志来自哪台设备/切片。
     if (newDiag && !sDiagLoggedHeader) {
         sDiagLoggedHeader = YES;
-        LKSDiag("=== diag on v3.9.3 arch=%s ===", LKSArchName());
+        LKSDiag("=== diag on v3.9.4 arch=%s ===", LKSArchName());
     }
 
     gLKSEnabled = enabled;
