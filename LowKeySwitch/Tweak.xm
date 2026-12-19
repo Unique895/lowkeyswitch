@@ -477,12 +477,14 @@ static CAMediaTimingFunction *LKSGlideTiming(void) {
 ///   · 过冲 13% → 17%（冲过头更明显）；
 ///   · 末尾多一记反向小回摆（-3.5%），回弹两下才稳住；
 ///   · 配合同步放慢到 1.90s 的 LKSGlideDuration，整段更软更弹。
+/// 5.1.1 用户嫌不够弹：过冲再加大到 26%，反向回摆放大到 -9%，
+/// 先把球甩过头再拉回来再顿住，弹味更足。
 static CAKeyframeAnimation *LKSGlideShiftAnimation(CGPoint from, CGPoint to,
                                                    CFTimeInterval duration) {
     CGFloat dx = to.x - from.x;
     CGFloat dy = to.y - from.y;
-    CGPoint over = CGPointMake(to.x + dx * 0.17, to.y + dy * 0.17);
-    CGPoint back = CGPointMake(to.x - dx * 0.035, to.y - dy * 0.035);
+    CGPoint over = CGPointMake(to.x + dx * 0.26, to.y + dy * 0.26);
+    CGPoint back = CGPointMake(to.x - dx * 0.09, to.y - dy * 0.09);
     CAKeyframeAnimation *shift =
         [CAKeyframeAnimation animationWithKeyPath:@"position"];
     shift.values = @[ [NSValue valueWithCGPoint:from],
@@ -503,15 +505,17 @@ static CAKeyframeAnimation *LKSGlideShiftAnimation(CGPoint from, CGPoint to,
 /// 5.0.0：回弹时那一下「压扁再回弹」形变。
 /// 5.1.0 加大为 QQ 弹弹的果冻：先横向拉长 / 纵向压扁（1.12 / 0.90），
 /// 再反向鼓回（0.955 / 1.045），最后小幅余震（1.03 / 0.985）才收住。
+/// 5.1.1 再放大一档：拉长压扁 1.20 / 0.84，反向鼓回 0.91 / 1.09，
+/// 余震 1.06 / 0.95，果冻形变比之前明显得多。
 /// 全程与位移回弹同一条时长，弹性集中在 52%~80% 那两记摆动的瞬间。
 static CAKeyframeAnimation *LKSGlideJellyAnimation(CFTimeInterval duration) {
     CAKeyframeAnimation *jelly =
         [CAKeyframeAnimation animationWithKeyPath:@"transform"];
     jelly.values = @[
         [NSValue valueWithCATransform3D:CATransform3DIdentity],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.12, 0.90, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.955, 1.045, 1.0)],
-        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.03, 0.985, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.20, 0.84, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(0.91, 1.09, 1.0)],
+        [NSValue valueWithCATransform3D:CATransform3DMakeScale(1.06, 0.95, 1.0)],
         [NSValue valueWithCATransform3D:CATransform3DIdentity]
     ];
     jelly.keyTimes = @[ @0.0, @0.32, @0.58, @0.80, @1.0 ];
